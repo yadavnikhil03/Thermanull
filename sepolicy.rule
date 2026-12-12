@@ -1,0 +1,7 @@
+# Allow thermal_core, thermal HAL, and system_server to read/map overlaid vendor configs.
+allow thermal_core vendor_configs_file dir { search read getattr open }
+allow thermal_core vendor_configs_file file { read getattr open ioctl map }
+allow hal_thermal_default vendor_configs_file dir { search read getattr open }
+allow hal_thermal_default vendor_configs_file file { read getattr open map }
+allow system_server vendor_configs_file dir { search read getattr open }
+allow system_server vendor_configs_file file { read getattr open map }

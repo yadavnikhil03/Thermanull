@@ -1,0 +1,7 @@
+id=thermanull
+name=Thermanull
+version=v1.0.0
+versionCode=10000
+author=yadavnikhil03
+description=Thermal tuning for Nothing CMF Phone 2 Pro (Galaga / MT6878). Raises early throttling limits with hardware-clamped SoC/PCB ceilings while keeping critical shutdown and charging protections active.
+updateJson=https://raw.githubusercontent.com/yadavnikhil03/Thermanull/main/update.json

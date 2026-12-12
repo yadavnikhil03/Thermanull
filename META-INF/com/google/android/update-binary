@@ -1,0 +1,26 @@
+#!/system/bin/sh
+# Fallback recovery/CLI wrapper; root manager apps source customize.sh directly.
+umask 022
+OUTFD=$2
+ZIPFILE=$3
+mount /data 2>/dev/null
+
+ui_print() {
+  echo "ui_print $1" >> /proc/self/fd/$OUTFD 2>/dev/null || echo "$1"
+  echo "ui_print" >> /proc/self/fd/$OUTFD 2>/dev/null
+}
+
+require_supported_manager() {
+  ui_print "********************************************************"
+  ui_print " Please flash this ZIP inside the Magisk (v20.4+),      "
+  ui_print " KernelSU / KernelSU Next, or APatch Manager app!       "
+  ui_print "********************************************************"
+  exit 1
+}
+
+[ -f /data/adb/magisk/util_functions.sh ] || require_supported_manager
+. /data/adb/magisk/util_functions.sh
+[ "${MAGISK_VER_CODE:-0}" -lt 20400 ] && require_supported_manager
+
+install_module
+exit 0

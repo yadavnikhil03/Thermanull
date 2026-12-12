@@ -1,0 +1,415 @@
+<!doctype html>
+<html lang="en" data-theme="dark">
+<head>
+  <meta charset="UTF-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1.0, viewport-fit=cover" />
+  <meta name="color-scheme" content="dark light" />
+  <title>Thermanull</title>
+  <script>
+    (function () {
+      try {
+        var t = localStorage.getItem('tn_theme') || 'dark';
+        document.documentElement.setAttribute('data-theme', t);
+        document.documentElement.style.colorScheme = t;
+        var raw = localStorage.getItem('tn_cfg_v1');
+        if (raw) window.__TN_CFG__ = JSON.parse(raw);
+        var sraw = localStorage.getItem('tn_status_v1');
+        if (sraw) window.__TN_STATUS__ = JSON.parse(sraw);
+      } catch (e) {}
+    })();
+  </script>
+  <link rel="stylesheet" href="style.css" />
+</head>
+<body>
+  <div class="app-layout">
+
+    <header class="app-top-bar" id="top-bar">
+      <div class="app-top-bar-inner">
+        <div class="brand-wrap">
+          <svg class="brand-mark" viewBox="0 0 24 24" width="24" height="24" fill="none" aria-hidden="true">
+            <path d="M12 2.5C12 2.5 6.5 8.8 6.5 13.4A5.5 5.5 0 0 0 17.5 13.4C17.5 8.8 12 2.5 12 2.5Z" stroke="currentColor" stroke-width="2" stroke-linejoin="round" />
+            <path d="M12 10.5V16M9.8 14L12 16.2L14.2 14" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" />
+          </svg>
+          <h1 class="app-title">Thermanull</h1>
+        </div>
+        <button type="button" id="theme-toggle" class="icon-btn" aria-label="Switch theme" title="Switch theme">
+          <svg id="theme-icon-dark" viewBox="0 0 24 24" width="20" height="20" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
+            <path d="M21 12.79A9 9 0 1 1 11.21 3 7 7 0 0 0 21 12.79z" />
+          </svg>
+          <svg id="theme-icon-light" viewBox="0 0 24 24" width="20" height="20" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true" hidden>
+            <circle cx="12" cy="12" r="4" />
+            <path d="M12 2v2M12 20v2M4.93 4.93l1.41 1.41M17.66 17.66l1.41 1.41M2 12h2M20 12h2M4.93 19.07l1.41-1.41M17.66 6.34l1.41-1.41" />
+          </svg>
+        </button>
+      </div>
+    </header>
+
+    <main>
+      <div class="pages">
+
+        <section id="controls-page" class="page">
+
+          <div class="hero-grid">
+            <div class="hero-card hero-card--primary">
+              <div class="hero-card__top">
+                <span class="hero-label">Profile</span>
+                <span class="hero-pill" id="hero-version">v1.0.0</span>
+              </div>
+              <div class="hero-card__main">
+                <div class="hero-value" id="hero-preset">Balanced</div>
+              </div>
+              <div class="hero-card__footer">
+                <span class="hero-sub" id="hero-targets">95 °C SoC · 60 °C Skin</span>
+                <span class="hero-meta" id="hero-flags">Daemons off · Guards on</span>
+              </div>
+            </div>
+
+            <div class="hero-card hero-card--secondary">
+              <div class="hero-card__top">
+                <span class="hero-label">Live Thermals</span>
+                <button type="button" id="refresh-btn" class="icon-btn icon-btn--sm" aria-label="Refresh sensors" title="Refresh">
+                  <svg viewBox="0 0 24 24" width="18" height="18" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
+                    <path d="M21 12a9 9 0 1 1-2.64-6.36" />
+                    <path d="M21 3v6h-6" />
+                  </svg>
+                </button>
+              </div>
+              <div class="hero-temps">
+                <div class="temp-stat">
+                  <span class="temp-stat__label">CPU</span>
+                  <span class="temp-stat__val" id="hero-cpu">—</span>
+                </div>
+                <div class="temp-stat">
+                  <span class="temp-stat__label">GPU</span>
+                  <span class="temp-stat__val" id="hero-gpu">—</span>
+                </div>
+                <div class="temp-stat">
+                  <span class="temp-stat__label">BAT</span>
+                  <span class="temp-stat__val" id="hero-bat">—</span>
+                </div>
+              </div>
+              <div class="hero-card__footer">
+                <span class="hero-meta" id="hero-overlay-state">Checking runtime…</span>
+              </div>
+            </div>
+          </div>
+
+          <div class="settings-section tone-primary">
+            <div class="section-header">
+              <h2 class="section-label">Profile</h2>
+            </div>
+            <div class="settings-group" role="radiogroup" aria-label="Thermal profile">
+              <button type="button" class="settings-row settings-row--radio" data-preset="cooler" role="radio" aria-checked="false">
+                <span class="row-icon" aria-hidden="true">
+                  <svg viewBox="0 0 24 24" width="20" height="20" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M12 2v20M2 12h20M4.93 4.93l14.14 14.14M19.07 4.93L4.93 19.07" /></svg>
+                </span>
+                <span class="row-content">
+                  <span class="row-headline">Cooler</span>
+                  <span class="row-supporting">88 °C SoC · 57 °C chassis · Daily efficiency</span>
+                </span>
+                <span class="row-trailing"><span class="radio-dot"></span></span>
+              </button>
+
+              <button type="button" class="settings-row settings-row--radio is-selected" data-preset="balanced" role="radio" aria-checked="true">
+                <span class="row-icon" aria-hidden="true">
+                  <svg viewBox="0 0 24 24" width="20" height="20" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><circle cx="12" cy="12" r="9" /><path d="M12 12l4-4M9 17h6" /></svg>
+                </span>
+                <span class="row-content">
+                  <span class="row-headline">Balanced</span>
+                  <span class="row-supporting">95 °C SoC · 60 °C chassis · Default sustained boost</span>
+                </span>
+                <span class="row-trailing"><span class="radio-dot"></span></span>
+              </button>
+
+              <button type="button" class="settings-row settings-row--radio" data-preset="max" role="radio" aria-checked="false">
+                <span class="row-icon" aria-hidden="true">
+                  <svg viewBox="0 0 24 24" width="20" height="20" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M13 2L4 14h7l-1 8 9-12h-7l1-8z" /></svg>
+                </span>
+                <span class="row-content">
+                  <span class="row-headline">Max</span>
+                  <span class="row-supporting">100 °C SoC · 64 °C chassis · Peak gaming clocks</span>
+                </span>
+                <span class="row-trailing"><span class="radio-dot"></span></span>
+              </button>
+
+              <button type="button" class="settings-row settings-row--radio" data-preset="stock" role="radio" aria-checked="false">
+                <span class="row-icon" aria-hidden="true">
+                  <svg viewBox="0 0 24 24" width="20" height="20" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M12 3l7 3v5c0 4.5-3 8.2-7 9.5-4-1.3-7-5-7-9.5V6l7-3z" /></svg>
+                </span>
+                <span class="row-content">
+                  <span class="row-headline">Stock</span>
+                  <span class="row-supporting">85 °C SoC · 53 °C chassis · Factory thermal limits</span>
+                </span>
+                <span class="row-trailing"><span class="radio-dot"></span></span>
+              </button>
+            </div>
+          </div>
+
+          <div class="settings-section tone-secondary">
+            <div class="section-header">
+              <h2 class="section-label">Thermal Limits</h2>
+            </div>
+            <div class="settings-group">
+              <div class="settings-row settings-row--stacked">
+                <span class="row-icon" aria-hidden="true">
+                  <svg viewBox="0 0 24 24" width="20" height="20" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><rect x="7" y="7" width="10" height="10" rx="2" /><path d="M9 3v2M15 3v2M9 19v2M15 19v2M3 9h2M3 15h2M19 9h2M19 15h2" /></svg>
+                </span>
+                <span class="row-content">
+                  <span class="row-headline">SoC Junction Ceiling</span>
+                  <span class="row-supporting">Safe range 85–102 °C (Default 95 °C)</span>
+                </span>
+                <span class="value-badge" id="val-tj">95 °C</span>
+                <div class="row-control">
+                  <input id="range-tj" class="m3-slider" type="range" min="85" max="102" step="1" value="95" aria-label="SoC junction ceiling in Celsius" />
+                </div>
+              </div>
+
+              <div class="settings-row settings-row--stacked">
+                <span class="row-icon" aria-hidden="true">
+                  <svg viewBox="0 0 24 24" width="20" height="20" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M14 14.76V3.5a2.5 2.5 0 0 0-5 0v11.26a4.5 4.5 0 1 0 5 0z" /></svg>
+                </span>
+                <span class="row-content">
+                  <span class="row-headline">Chassis Target (PCB)</span>
+                  <span class="row-supporting">Safe range 53–65 °C (Default 60 °C)</span>
+                </span>
+                <span class="value-badge" id="val-tpcb">60 °C</span>
+                <div class="row-control">
+                  <input id="range-tpcb" class="m3-slider" type="range" min="53" max="65" step="1" value="60" aria-label="Chassis PCB target in Celsius" />
+                </div>
+              </div>
+            </div>
+
+            <div class="notice-banner" id="heat-notice">
+              <svg class="notice-banner__icon" viewBox="0 0 24 24" width="18" height="18" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
+                <path d="M12 9v4M12 17h.01" />
+                <path d="M10.29 3.86L1.82 18a2 2 0 0 0 1.71 3h16.94a2 2 0 0 0 1.71-3L13.71 3.86a2 2 0 0 0-3.42 0z" />
+              </svg>
+              <span id="heat-notice-text">119 °C hardware shutdown, charging guard, and camera shutoff stay enabled.</span>
+            </div>
+          </div>
+
+          <div class="settings-section tone-tertiary">
+            <div class="section-header">
+              <h2 class="section-label">Behavior</h2>
+            </div>
+            <div class="settings-group">
+              <div class="settings-row settings-row--toggle" data-switch-row="opt-frs">
+                <span class="row-icon" aria-hidden="true">
+                  <svg viewBox="0 0 24 24" width="20" height="20" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><circle cx="12" cy="12" r="9" /><path d="M9 9h6v6H9z" /></svg>
+                </span>
+                <span class="row-content">
+                  <span class="row-headline">Stop Stock Daemons</span>
+                  <span class="row-supporting">Stops frs and thermald throttling hooks</span>
+                </span>
+                <button type="button" class="m3-switch" id="opt-frs" role="switch" aria-checked="true" aria-label="Stop Stock Daemons">
+                  <span class="m3-switch__thumb"></span>
+                </button>
+              </div>
+
+              <div class="settings-row settings-row--toggle" data-switch-row="opt-atmc">
+                <span class="row-icon" aria-hidden="true">
+                  <svg viewBox="0 0 24 24" width="20" height="20" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M4 14h6l-1 8 11-12h-6l1-8z" /></svg>
+                </span>
+                <span class="row-content">
+                  <span class="row-headline">Unlock Scene Limits</span>
+                  <span class="row-supporting">Bypasses per-game caps while keeping camera shutoff</span>
+                </span>
+                <button type="button" class="m3-switch" id="opt-atmc" role="switch" aria-checked="true" aria-label="Unlock Scene Limits">
+                  <span class="m3-switch__thumb"></span>
+                </button>
+              </div>
+
+              <div class="settings-row settings-row--toggle" data-switch-row="opt-charger">
+                <span class="row-icon" aria-hidden="true">
+                  <svg viewBox="0 0 24 24" width="20" height="20" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M7 7h10v6a5 5 0 0 1-10 0V7zM9 3v4M15 3v4M12 18v3" /></svg>
+                </span>
+                <span class="row-content">
+                  <span class="row-headline">Charger Cooling Guard</span>
+                  <span class="row-supporting">Enforces charging current steps under heat</span>
+                </span>
+                <button type="button" class="m3-switch" id="opt-charger" role="switch" aria-checked="true" aria-label="Charger Cooling Guard">
+                  <span class="m3-switch__thumb"></span>
+                </button>
+              </div>
+
+              <div class="settings-row settings-row--stacked">
+                <span class="row-icon" aria-hidden="true">
+                  <svg viewBox="0 0 24 24" width="20" height="20" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M4 7h16M4 12h10M4 17h6" /></svg>
+                </span>
+                <span class="row-content">
+                  <span class="row-headline">Big-Core Isolate</span>
+                  <span class="row-supporting">Temperature threshold before A78 cores offline</span>
+                </span>
+                <div class="row-control seg-group" id="seg-isolate" role="group" aria-label="Big-Core Isolate">
+                  <button type="button" class="seg-btn" data-val="stock">Stock (64°)</button>
+                  <button type="button" class="seg-btn is-active" data-val="safe">Safe (70°)</button>
+                  <button type="button" class="seg-btn" data-val="relaxed">Relaxed (73°)</button>
+                </div>
+              </div>
+
+              <div class="settings-row settings-row--stacked">
+                <span class="row-icon" aria-hidden="true">
+                  <svg viewBox="0 0 24 24" width="20" height="20" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M3 12h4l3-7 4 14 3-7h4" /></svg>
+                </span>
+                <span class="row-content">
+                  <span class="row-headline">Scheduler Ramp</span>
+                  <span class="row-supporting">CPU frequency up/down rate response</span>
+                </span>
+                <div class="row-control seg-group" id="seg-perf" role="group" aria-label="Scheduler Ramp">
+                  <button type="button" class="seg-btn" data-val="stock">Stock</button>
+                  <button type="button" class="seg-btn is-active" data-val="balanced">Balanced</button>
+                  <button type="button" class="seg-btn" data-val="snappy">Snappy</button>
+                </div>
+              </div>
+            </div>
+          </div>
+
+        </section>
+
+        <section id="status-page" class="page" hidden>
+
+          <div class="settings-section tone-secondary">
+            <div class="section-header">
+              <h2 class="section-label">Sensors</h2>
+            </div>
+            <div class="settings-group">
+              <div class="settings-row settings-row--static">
+                <span class="row-content">
+                  <span class="row-headline">CPU &amp; GPU</span>
+                  <span class="row-supporting">SoC cluster thermal sensors</span>
+                </span>
+                <span class="mono-val" id="st-cpu-gpu">—</span>
+              </div>
+              <div class="settings-row settings-row--static">
+                <span class="row-content">
+                  <span class="row-headline">Board &amp; Skin</span>
+                  <span class="row-supporting">ap_ntc PCB sensor &amp; HAL skin</span>
+                </span>
+                <span class="mono-val" id="st-pcb-skin">—</span>
+              </div>
+              <div class="settings-row settings-row--static">
+                <span class="row-content">
+                  <span class="row-headline">Battery / 5G PA / USB</span>
+                  <span class="row-supporting">Peripheral safety thermistors</span>
+                </span>
+                <span class="mono-val" id="st-periph">—</span>
+              </div>
+              <div class="settings-row settings-row--static">
+                <span class="row-content">
+                  <span class="row-headline">CPU Clocks</span>
+                  <span class="row-supporting" id="st-online">Online cores: —</span>
+                </span>
+                <span class="mono-val" id="st-clocks">—</span>
+              </div>
+            </div>
+          </div>
+
+          <div class="settings-section tone-primary">
+            <div class="section-header">
+              <h2 class="section-label">Runtime &amp; Safeguards</h2>
+            </div>
+            <div class="settings-group">
+              <div class="settings-row settings-row--static">
+                <span class="row-content">
+                  <span class="row-headline">Config Overlays</span>
+                  <span class="row-supporting">Vendor thermal &amp; ATMC bind mounts</span>
+                </span>
+                <span class="mono-val" id="st-overlays">—</span>
+              </div>
+              <div class="settings-row settings-row--static">
+                <span class="row-content">
+                  <span class="row-headline">Active Daemons</span>
+                  <span class="row-supporting" id="st-svc-sub">HAL &amp; policy engine state</span>
+                </span>
+                <span class="mono-val" id="st-svcs">—</span>
+              </div>
+              <div class="settings-row settings-row--static">
+                <span class="row-content">
+                  <span class="row-headline">Hardware Trips</span>
+                  <span class="row-supporting">119 °C LVTS, soc_max, battery, usb_board</span>
+                </span>
+                <span class="mono-val" id="st-guards">—</span>
+              </div>
+              <div class="settings-row settings-row--static">
+                <span class="row-content">
+                  <span class="row-headline">Environment</span>
+                  <span class="row-supporting" id="st-device-sub">—</span>
+                </span>
+                <span class="mono-val" id="st-mgr">—</span>
+              </div>
+            </div>
+          </div>
+
+          <div class="settings-section tone-tertiary">
+            <div class="section-header">
+              <h2 class="section-label">System</h2>
+            </div>
+            <div class="settings-group">
+              <div class="settings-row settings-row--toggle" data-switch-row="opt-diag">
+                <span class="row-icon" aria-hidden="true">
+                  <svg viewBox="0 0 24 24" width="20" height="20" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M4 17l6-6-6-6M12 19h8" /></svg>
+                </span>
+                <span class="row-content">
+                  <span class="row-headline">Diagnostic Logging</span>
+                  <span class="row-supporting">Write detailed thermal state to local log</span>
+                </span>
+                <button type="button" class="m3-switch" id="opt-diag" role="switch" aria-checked="false" aria-label="Diagnostic Logging">
+                  <span class="m3-switch__thumb"></span>
+                </button>
+              </div>
+
+              <button type="button" class="settings-row" id="btn-reset">
+                <span class="row-icon" aria-hidden="true">
+                  <svg viewBox="0 0 24 24" width="20" height="20" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M3 12a9 9 0 1 0 3-6.7L3 8" /><path d="M3 3v5h5" /></svg>
+                </span>
+                <span class="row-content">
+                  <span class="row-headline">Reset Defaults</span>
+                  <span class="row-supporting">Restore Balanced preset (95 °C / 60 °C)</span>
+                </span>
+                <span class="row-trailing">
+                  <svg class="chevron" viewBox="0 0 8 14" width="8" height="14" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M1.5 2L6.5 7L1.5 12" /></svg>
+                </span>
+              </button>
+
+              <button type="button" class="settings-row" id="btn-github">
+                <span class="row-icon" aria-hidden="true">
+                  <svg viewBox="0 0 24 24" width="20" height="20" fill="currentColor" aria-hidden="true"><path d="M12 2A10 10 0 0 0 2 12c0 4.42 2.87 8.17 6.84 9.5.5.08.66-.23.66-.5v-1.69c-2.77.6-3.36-1.34-3.36-1.34-.46-1.16-1.11-1.47-1.11-1.47-.91-.62.07-.6.07-.6 1 .07 1.53 1.03 1.53 1.03.89 1.5 2.34 1.07 2.91.83.09-.65.35-1.09.63-1.34c-2.22-.25-4.55-1.11-4.55-4.94 0-1.09.39-1.98 1.03-2.68-.1-.25-.45-1.27.1-2.64 0 0 .84-.27 2.75 1.02A9.6 9.6 0 0 1 12 6.84c.85 0 1.71.11 2.5.33 1.91-1.29 2.75-1.02 2.75-1.02.55 1.37.2 2.39.1 2.64.64.7 1.03 1.59 1.03 2.68 0 3.84-2.34 4.68-4.57 4.93.36.31.68.92.68 1.85v2.75c0 .27.16.59.67.5A10 10 0 0 0 22 12c0-5.52-4.48-10-10-10"/></svg>
+                </span>
+                <span class="row-content">
+                  <span class="row-headline">Source &amp; Releases</span>
+                  <span class="row-supporting">github.com/yadavnikhil03/Thermanull · GPL-3.0</span>
+                </span>
+                <span class="row-trailing">
+                  <svg class="chevron" viewBox="0 0 8 14" width="8" height="14" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M1.5 2L6.5 7L1.5 12" /></svg>
+                </span>
+              </button>
+            </div>
+          </div>
+
+        </section>
+
+      </div>
+    </main>
+
+    <div id="snackbar" class="snackbar" role="status" aria-live="polite"></div>
+
+    <nav id="nav-bar" class="nav-bar" role="navigation" aria-label="Primary navigation">
+      <div id="nav-indicator" class="nav-indicator" aria-hidden="true"></div>
+      <button type="button" class="nav-tab nav-tab--active" data-page="controls-page" aria-current="page">
+        <svg class="nav-icon" viewBox="0 0 24 24" width="22" height="22" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
+          <path d="M4 21v-7M4 10V3M12 21v-9M12 8V3M20 21v-5M20 12V3M1 14h6M9 8h6M17 16h6" />
+        </svg>
+        <span class="nav-label">Controls</span>
+      </button>
+      <button type="button" class="nav-tab" data-page="status-page">
+        <svg class="nav-icon" viewBox="0 0 24 24" width="22" height="22" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
+          <path d="M3 12h4l3-7 4 14 3-7h4" />
+        </svg>
+        <span class="nav-label">Status</span>
+      </button>
+    </nav>
+
+  </div>
+  <script src="app.js"></script>
+</body>
+</html>

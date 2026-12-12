@@ -1,0 +1,148 @@
+name: Release Thermanull
+
+on:
+  push:
+    branches:
+      - main
+    tags:
+      - 'v*'
+  workflow_dispatch:
+    inputs:
+      tag:
+        description: 'Release tag (e.g. v1.0.1)'
+        required: true
+        type: string
+
+permissions:
+  contents: write
+
+concurrency:
+  group: release-${{ github.ref }}
+  cancel-in-progress: false
+
+jobs:
+  build-and-release:
+    runs-on: ubuntu-latest
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+        with:
+          ref: ${{ startsWith(github.ref, 'refs/heads/') && github.ref_name || 'main' }}
+          fetch-depth: 0
+
+      - name: Compute version and release mode
+        id: meta
+        run: |
+          SHOULD_RELEASE="false"
+          if [ "${{ github.event_name }}" = "workflow_dispatch" ]; then
+            TAG="${{ github.event.inputs.tag }}"
+            SHOULD_RELEASE="true"
+          elif [ "${{ github.ref_type }}" = "tag" ]; then
+            TAG="${GITHUB_REF_NAME}"
+            SHOULD_RELEASE="true"
+          else
+            TAG="$(awk -F'=' '/^version=/ { print $2; exit }' module.prop | tr -d ' \t\r')"
+            if ! git ls-remote --exit-code --tags origin "refs/tags/${TAG}" >/dev/null 2>&1; then
+              SHOULD_RELEASE="true"
+            fi
+          fi
+
+          case "$TAG" in
+            v[0-9]*.[0-9]*.[0-9]*) ;;
+            *) echo "Invalid SemVer tag '$TAG' (expected vX.Y.Z)" >&2; exit 1 ;;
+          esac
+
+          CLEAN="${TAG#v}"
+          MAJ="$(echo "$CLEAN" | cut -d. -f1)"
+          MIN="$(echo "$CLEAN" | cut -d. -f2)"
+          PAT="$(echo "$CLEAN" | cut -d. -f3)"
+          VERSION_CODE=$((MAJ * 10000 + MIN * 100 + PAT))
+
+          echo "tag=${TAG}" >> "$GITHUB_OUTPUT"
+          echo "version_code=${VERSION_CODE}" >> "$GITHUB_OUTPUT"
+          echo "should_release=${SHOULD_RELEASE}" >> "$GITHUB_OUTPUT"
+          echo "Build ${TAG} (versionCode=${VERSION_CODE}, release=${SHOULD_RELEASE})"
+
+      - name: Sync module.prop and update.json
+        if: steps.meta.outputs.should_release == 'true'
+        run: |
+          TAG="${{ steps.meta.outputs.tag }}"
+          CODE="${{ steps.meta.outputs.version_code }}"
+          REPO="${{ github.repository }}"
+          RAW_BASE="https://raw.githubusercontent.com/${REPO}/main"
+          ZIP_URL="https://github.com/${REPO}/releases/download/${TAG}/thermanull-${TAG}.zip"
+
+          sed -i "s|^version=.*|version=${TAG}|" module.prop
+          sed -i "s|^versionCode=.*|versionCode=${CODE}|" module.prop
+          if grep -q '^updateJson=' module.prop; then
+            sed -i "s|^updateJson=.*|updateJson=${RAW_BASE}/update.json|" module.prop
+          else
+            echo "updateJson=${RAW_BASE}/update.json" >> module.prop
+          fi
+
+          cat > update.json <<EOF
+          {
+            "version": "${TAG}",
+            "versionCode": ${CODE},
+            "zipUrl": "${ZIP_URL}",
+            "changelog": "${RAW_BASE}/CHANGELOG.md"
+          }
+          EOF
+
+      - name: Validate LF endings, shell syntax, and WebUI JS
+        run: |
+          if grep -rn $'\r' LICENSE META-INF action.sh bin customize.sh defaults post-fs-data.sh sepolicy.rule service.sh system uninstall.sh webroot module.prop; then
+            echo "CRLF line endings found in module files!" >&2
+            exit 1
+          fi
+          for f in META-INF/com/google/android/update-binary action.sh bin/thermanull_ctl.sh customize.sh post-fs-data.sh service.sh uninstall.sh; do
+            sh -n "$f"
+          done
+          node --check webroot/app.js
+
+      - name: Build flashable module ZIP
+        run: |
+          TAG="${{ steps.meta.outputs.tag }}"
+          mkdir -p dist
+          zip -r9 "dist/thermanull-${TAG}.zip" \
+            LICENSE \
+            META-INF \
+            action.sh \
+            bin \
+            customize.sh \
+            defaults \
+            module.prop \
+            post-fs-data.sh \
+            sepolicy.rule \
+            service.sh \
+            system \
+            uninstall.sh \
+            webroot
+
+      - name: Upload workflow artifact
+        uses: actions/upload-artifact@v4
+        with:
+          name: thermanull-${{ steps.meta.outputs.tag }}
+          path: dist/thermanull-${{ steps.meta.outputs.tag }}.zip
+          if-no-files-found: error
+
+      - name: Update main branch metadata
+        if: steps.meta.outputs.should_release == 'true'
+        run: |
+          git config user.name "github-actions[bot]"
+          git config user.email "41898282+github-actions[bot]@users.noreply.github.com"
+          git add module.prop update.json
+          if ! git diff --cached --quiet; then
+            git commit -m "chore(release): bump metadata for ${{ steps.meta.outputs.tag }} [skip ci]"
+            git push origin main
+          fi
+
+      - name: Publish GitHub Release
+        if: steps.meta.outputs.should_release == 'true'
+        uses: softprops/action-gh-release@v2
+        with:
+          tag_name: ${{ steps.meta.outputs.tag }}
+          target_commitish: main
+          name: Thermanull ${{ steps.meta.outputs.tag }}
+          body_path: CHANGELOG.md
+          files: dist/thermanull-${{ steps.meta.outputs.tag }}.zip
