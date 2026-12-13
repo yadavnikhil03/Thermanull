@@ -1,8 +1,7 @@
 'use strict';
 
 (function () {
-  var MODDIR = '/data/adb/modules/thermanull';
-  var CTL = MODDIR + '/bin/thermanull_ctl.sh';
+  var CTL = '/data/adb/modules/thermanull/bin/thermanull_ctl.sh';
   var CFG_CACHE_KEY = 'tn_cfg_v1';
   var STATUS_CACHE_KEY = 'tn_status_v1';
 
@@ -19,7 +18,6 @@
     version: 'v1.0.0',
     cfg: Object.assign({}, DEFAULT_CFG),
     status: null,
-    activePage: 'controls-page',
     cfgEpoch: 0,
     dirtyPreset: null,
     pendingSet: null,
@@ -50,7 +48,17 @@
     return new Promise(function (resolve, reject) {
       if (window.ksu && typeof window.ksu.exec === 'function') {
         var cb = '_tn_cb_' + Date.now() + '_' + Math.floor(Math.random() * 100000);
+        var done = false;
+        var timer = setTimeout(function () {
+          if (done) return;
+          done = true;
+          try { delete window[cb]; } catch (e) { window[cb] = undefined; }
+          reject(new Error('Command timed out'));
+        }, 12000);
         window[cb] = function (errno, stdout, stderr) {
+          if (done) return;
+          done = true;
+          clearTimeout(timer);
           try { delete window[cb]; } catch (e) { window[cb] = undefined; }
           if (Number(errno) === 0) resolve(String(stdout || '').trim());
           else reject(new Error(String(stderr || stdout || 'Shell error ' + errno).trim()));
@@ -102,11 +110,11 @@
     var box = $('heat-notice');
     var txt = $('heat-notice-text');
     if (!box || !txt) return;
-    var hot = Number(cfg.tj_max) >= 98 || Number(cfg.tpcb_target) >= 62 || cfg.core_isolate === 'relaxed';
-    box.classList.toggle('notice-banner--warn', hot);
+    var hot = Number(cfg.tj_max) >= 98 || Number(cfg.tpcb_target) >= 62;
+    box.classList.toggle('notice--warn', hot);
     txt.textContent = hot
-      ? 'High thermal target active: sustained chassis heat and faster battery wear occur above 97 °C SoC / 62 °C PCB.'
-      : '119 °C hardware shutdown, charging guard, and camera shutoff stay enabled.';
+      ? 'Warning: Runs hot and increases battery wear above 97 °C / 61 °C.'
+      : '119 °C emergency cutoff and battery limits stay active.';
   }
 
   function paintConfig() {
@@ -114,17 +122,13 @@
 
     $('hero-version').textContent = state.version;
     $('hero-preset').textContent = presetLabel(cfg.preset);
-    $('hero-targets').textContent = cfg.tj_max + ' °C SoC · ' + cfg.tpcb_target + ' °C Skin';
-    $('hero-flags').textContent =
-      (Number(cfg.stop_frs) === 1 ? 'Daemons off' : 'Daemons on') +
-      ' · ' +
-      (cfg.atmc_mode === 'turbo' ? 'ATMC unlocked' : 'ATMC stock');
+    $('hero-targets').textContent = cfg.tj_max + ' °C CPU · ' + cfg.tpcb_target + ' °C Phone';
 
-    var radios = document.querySelectorAll('.settings-row--radio');
-    for (var i = 0; i < radios.length; i++) {
-      var match = radios[i].getAttribute('data-preset') === cfg.preset;
-      radios[i].classList.toggle('is-selected', match);
-      radios[i].setAttribute('aria-checked', match ? 'true' : 'false');
+    var cards = document.querySelectorAll('.mode-card');
+    for (var i = 0; i < cards.length; i++) {
+      var match = cards[i].getAttribute('data-preset') === cfg.preset;
+      cards[i].classList.toggle('is-selected', match);
+      cards[i].setAttribute('aria-checked', match ? 'true' : 'false');
     }
 
     $('range-tj').value = cfg.tj_max;
@@ -145,60 +149,17 @@
   function paintStatus(st) {
     if (!st) return;
     var t = st.temps || {};
-    var l = st.limits || {};
-    var s = st.services || {};
     var g = st.safeguards || {};
+    var active = Number(st.overlays_active || 0);
+    var total = Number(st.overlays_total || 17);
 
     $('hero-cpu').textContent = (t.cpu || '0.0') + '°';
     $('hero-gpu').textContent = (t.gpu || '0.0') + '°';
     $('hero-bat').textContent = (t.battery || '0.0') + '°';
-
-    var active = Number(st.overlays_active || 0);
-    var total = Number(st.overlays_total || 17);
     $('hero-overlay-state').textContent =
-      active + '/' + total + ' overlays · ' + (g.hw_protection ? 'Guards OK' : 'Check guards');
-
-    $('st-cpu-gpu').textContent = (t.cpu || '0') + ' °C / ' + (t.gpu || '0') + ' °C';
-    $('st-pcb-skin').textContent = (t.pcb || '0') + ' °C / ' + (t.skin || '0') + ' °C';
-    $('st-periph').textContent = (t.battery || '0') + '° / ' + (t.pa || '0') + '° / ' + (t.usb || '0') + '°';
-    $('st-online').textContent = 'Online cores: ' + (l.online || '0-7');
-    $('st-clocks').textContent =
-      Math.round(Number(l.p0_max || 0) / 1000) + ' / ' + Math.round(Number(l.p4_max || 0) / 1000) + ' MHz max';
-
-    $('st-overlays').textContent = active + ' / ' + total + ' active';
-    $('st-svcs').textContent =
-      'tc=' + (s.thermal_core || '?') + ' · frs=' + (s.frs || 'stopped');
-    $('st-svc-sub').textContent = 'HAL ' + (s.thermal_hal || 'active') + ' · ttj ' + (l.ttj || '—');
-    $('st-guards').textContent =
-      'soc=' + (g.soc_max_mode || 'enabled') + ' · bat=' + (g.battery_mode || 'enabled');
-    $('st-device-sub').textContent =
-      (st.model || st.device || 'Device') + ' · Android ' + (st.android || '');
-    $('st-mgr').textContent = st.manager || 'Root';
-  }
-
-  function updateNavIndicator() {
-    var ind = $('nav-indicator');
-    var active = document.querySelector('.nav-tab--active');
-    if (!ind || !active) return;
-    ind.style.left = active.offsetLeft + 'px';
-    ind.style.width = active.offsetWidth + 'px';
-  }
-
-  function switchPage(pageId) {
-    state.activePage = pageId;
-    var pages = document.querySelectorAll('.page');
-    for (var i = 0; i < pages.length; i++) {
-      pages[i].hidden = pages[i].id !== pageId;
-    }
-    var tabs = document.querySelectorAll('.nav-tab');
-    for (var j = 0; j < tabs.length; j++) {
-      var isAct = tabs[j].getAttribute('data-page') === pageId;
-      tabs[j].classList.toggle('nav-tab--active', isAct);
-      if (isAct) tabs[j].setAttribute('aria-current', 'page');
-      else tabs[j].removeAttribute('aria-current');
-    }
-    requestAnimationFrame(updateNavIndicator);
-    if (pageId === 'status-page') fetchStatus(false);
+      (active === total ? 'Active' : active + '/' + total + ' active') +
+      ' · ' +
+      (g.hw_protection ? 'Guards on' : 'Check guards');
   }
 
   function syncThemeIcons(theme) {
@@ -214,7 +175,80 @@
     try { localStorage.setItem('tn_theme', next); } catch (e) {}
   }
 
-  // Coalesce queued changes so rapid toggles finish cleanly without dropping state
+  function openSheet(id) {
+    var el = $(id);
+    if (!el) return;
+    el.hidden = false;
+    document.body.classList.add('modal-open');
+    if (id === 'logs-sheet') loadLogs();
+  }
+
+  function closeSheet(id) {
+    var el = $(id);
+    if (!el) return;
+    el.hidden = true;
+    if ($('logs-sheet').hidden && $('more-sheet').hidden) {
+      document.body.classList.remove('modal-open');
+    }
+  }
+
+  function loadLogs() {
+    var box = $('logs-output');
+    if (!box) return;
+    var btn = $('btn-logs-refresh');
+    if (btn) btn.classList.add('is-spinning');
+    execCtl('get_logs')
+      .then(function (out) {
+        box.textContent = out || 'No logs recorded yet.';
+        box.scrollTop = box.scrollHeight;
+      })
+      .catch(function (err) {
+        box.textContent = 'Failed to read logs: ' + err.message;
+      })
+      .finally(function () {
+        if (btn) btn.classList.remove('is-spinning');
+      });
+  }
+
+  function clearLogs() {
+    execCtl('clear_logs')
+      .then(function () {
+        showToast('Logs cleared');
+        loadLogs();
+      })
+      .catch(function (err) {
+        showToast(err.message, 3000);
+      });
+  }
+
+  function copyLogs() {
+    var text = $('logs-output').textContent || '';
+    if (!text) return;
+    if (navigator.clipboard && typeof navigator.clipboard.writeText === 'function') {
+      navigator.clipboard.writeText(text)
+        .then(function () { showToast('Logs copied'); })
+        .catch(function () { fallbackCopy(text); });
+    } else {
+      fallbackCopy(text);
+    }
+  }
+
+  function fallbackCopy(text) {
+    var ta = document.createElement('textarea');
+    ta.value = text;
+    ta.style.position = 'fixed';
+    ta.style.opacity = '0';
+    document.body.appendChild(ta);
+    ta.select();
+    try {
+      document.execCommand('copy');
+      showToast('Logs copied');
+    } catch (e) {
+      showToast('Copy unsupported');
+    }
+    document.body.removeChild(ta);
+  }
+
   function flushChanges() {
     if (state.busy) return;
 
@@ -224,8 +258,9 @@
       state.busy = true;
       execCtl('preset ' + preset)
         .then(function () {
-          showToast('Profile: ' + presetLabel(preset));
+          showToast('Mode: ' + presetLabel(preset));
           fetchStatus(false);
+          if (!$('logs-sheet').hidden) loadLogs();
         })
         .catch(function (err) {
           showToast(err.message, 3200);
@@ -240,16 +275,21 @@
     if (state.pendingSet) {
       var patch = state.pendingSet;
       state.pendingSet = null;
-      var args = [];
-      for (var k in patch) {
-        if (Object.prototype.hasOwnProperty.call(patch, k)) args.push(k + '=' + patch[k]);
-      }
-      if (!args.length) return;
+      var keys = Object.keys(patch);
+      if (!keys.length) return;
+      var onlyLog = keys.length === 1 && keys[0] === 'LOG_MODE';
+      var args = keys.map(function (k) { return k + '=' + patch[k]; });
       state.busy = true;
       execCtl('set ' + args.join(' '))
         .then(function () {
-          showToast('Saved: ' + state.cfg.tj_max + ' °C / ' + state.cfg.tpcb_target + ' °C');
-          fetchStatus(false);
+          if (onlyLog) {
+            showToast('Logs: ' + (state.cfg.log_mode === 'diagnostic' ? 'Verbose' : 'Compact'));
+            if (!$('logs-sheet').hidden) loadLogs();
+          } else {
+            showToast('Saved: ' + state.cfg.tj_max + ' °C / ' + state.cfg.tpcb_target + ' °C');
+            fetchStatus(false);
+            if (!$('logs-sheet').hidden) loadLogs();
+          }
         })
         .catch(function (err) {
           showToast(err.message, 3200);
@@ -345,21 +385,34 @@
       $('top-bar').classList.toggle('app-top-bar--scrolled', window.scrollY > 4);
     }, { passive: true });
 
-    window.addEventListener('resize', updateNavIndicator);
-
     $('theme-toggle').addEventListener('click', toggleTheme);
     $('refresh-btn').addEventListener('click', function () { fetchStatus(true); });
 
-    var tabs = document.querySelectorAll('.nav-tab');
-    for (var i = 0; i < tabs.length; i++) {
-      tabs[i].addEventListener('click', function () {
-        switchPage(this.getAttribute('data-page'));
+    $('btn-logs-top').addEventListener('click', function () { openSheet('logs-sheet'); });
+    $('btn-open-logs').addEventListener('click', function () { openSheet('logs-sheet'); });
+    $('btn-open-more').addEventListener('click', function () { openSheet('more-sheet'); });
+
+    var closeBtns = document.querySelectorAll('[data-close-sheet]');
+    for (var c = 0; c < closeBtns.length; c++) {
+      closeBtns[c].addEventListener('click', function () {
+        closeSheet(this.getAttribute('data-close-sheet'));
       });
     }
 
-    var radios = document.querySelectorAll('.settings-row--radio');
-    for (var j = 0; j < radios.length; j++) {
-      radios[j].addEventListener('click', function () {
+    var backdrops = document.querySelectorAll('.sheet-backdrop');
+    for (var b = 0; b < backdrops.length; b++) {
+      backdrops[b].addEventListener('click', function (e) {
+        if (e.target === this) closeSheet(this.id);
+      });
+    }
+
+    $('btn-logs-refresh').addEventListener('click', loadLogs);
+    $('btn-logs-clear').addEventListener('click', clearLogs);
+    $('btn-logs-copy').addEventListener('click', copyLogs);
+
+    var cards = document.querySelectorAll('.mode-card');
+    for (var i = 0; i < cards.length; i++) {
+      cards[i].addEventListener('click', function () {
         queuePreset(this.getAttribute('data-preset'));
       });
     }
@@ -369,7 +422,7 @@
       state.cfg.preset = 'custom';
       $('val-tj').textContent = state.cfg.tj_max + ' °C';
       $('hero-preset').textContent = 'Custom';
-      $('hero-targets').textContent = state.cfg.tj_max + ' °C SoC · ' + state.cfg.tpcb_target + ' °C Skin';
+      $('hero-targets').textContent = state.cfg.tj_max + ' °C CPU · ' + state.cfg.tpcb_target + ' °C Phone';
       renderHeatNotice(state.cfg);
     });
     $('range-tj').addEventListener('change', function () {
@@ -381,7 +434,7 @@
       state.cfg.preset = 'custom';
       $('val-tpcb').textContent = state.cfg.tpcb_target + ' °C';
       $('hero-preset').textContent = 'Custom';
-      $('hero-targets').textContent = state.cfg.tj_max + ' °C SoC · ' + state.cfg.tpcb_target + ' °C Skin';
+      $('hero-targets').textContent = state.cfg.tj_max + ' °C CPU · ' + state.cfg.tpcb_target + ' °C Phone';
       renderHeatNotice(state.cfg);
     });
     $('range-tpcb').addEventListener('change', function () {
@@ -418,6 +471,7 @@
 
     $('btn-reset').addEventListener('click', function () {
       queuePreset('balanced');
+      closeSheet('more-sheet');
     });
 
     $('btn-github').addEventListener('click', function () {
@@ -431,10 +485,8 @@
     syncThemeIcons(document.documentElement.getAttribute('data-theme') || 'dark');
     paintConfig();
     if (state.status) paintStatus(state.status);
-    requestAnimationFrame(updateNavIndicator);
     wireEvents();
 
-    // Fast config check first, then live sensor telemetry asynchronously
     fetchConfigFast();
     setTimeout(function () { fetchStatus(false); }, 30);
 

@@ -708,6 +708,10 @@ apply_runtime_settings() {
     done
 
     log_info "Applied preset=${PRESET} tj=${TJ_MAX}C pcb=${TPCB_TARGET}C isolate=${CORE_ISOLATE} frs_stop=${STOP_FRS} atmc=${ATMC_MODE} chg=${CHARGER_GUARD} perf=${PERF_TUNE}"
+    if [ "$LOG_MODE" = "diagnostic" ]; then
+        log_diag "thermal_intf: ttj=[$(read_node /sys/kernel/thermal/ttj)] tpcb=[$(read_node /sys/kernel/thermal/target_tpcb)]"
+        log_diag "services: frs=$(getprop init.svc.frs) thermald=$(getprop init.svc.thermald) thermal_core=$(getprop init.svc.thermal_core)"
+    fi
 }
 
 cmd_apply() {
@@ -760,24 +764,57 @@ cmd_preset() {
 cmd_set() {
     acquire_lock
     load_config
+    only_log=1
+    log_changed=0
     for kv in "$@"; do
         k="${kv%%=*}"
         v="${kv#*=}"
         case "$k" in
-            TJ_MAX) TJ_MAX="$v"; PRESET="custom" ;;
-            TPCB_TARGET) TPCB_TARGET="$v"; PRESET="custom" ;;
-            CORE_ISOLATE) CORE_ISOLATE="$v"; PRESET="custom" ;;
-            STOP_FRS) STOP_FRS="$v"; PRESET="custom" ;;
-            ATMC_MODE) ATMC_MODE="$v"; PRESET="custom" ;;
-            CHARGER_GUARD) CHARGER_GUARD="$v"; PRESET="custom" ;;
-            PERF_TUNE) PERF_TUNE="$v"; PRESET="custom" ;;
-            LOG_MODE) LOG_MODE="$v" ;;
+            TJ_MAX) TJ_MAX="$v"; PRESET="custom"; only_log=0 ;;
+            TPCB_TARGET) TPCB_TARGET="$v"; PRESET="custom"; only_log=0 ;;
+            CORE_ISOLATE) CORE_ISOLATE="$v"; PRESET="custom"; only_log=0 ;;
+            STOP_FRS) STOP_FRS="$v"; PRESET="custom"; only_log=0 ;;
+            ATMC_MODE) ATMC_MODE="$v"; PRESET="custom"; only_log=0 ;;
+            CHARGER_GUARD) CHARGER_GUARD="$v"; PRESET="custom"; only_log=0 ;;
+            PERF_TUNE) PERF_TUNE="$v"; PRESET="custom"; only_log=0 ;;
+            LOG_MODE)
+                [ "$v" != "$LOG_MODE" ] && log_changed=1
+                LOG_MODE="$v"
+                ;;
         esac
     done
     save_config
     release_lock
+    if [ "$only_log" -eq 1 ]; then
+        if [ "$log_changed" -eq 1 ]; then
+            log_info "Log mode set to ${LOG_MODE}"
+            if [ "$LOG_MODE" = "diagnostic" ]; then
+                log_diag "preset=${PRESET} tj=${TJ_MAX}C pcb=${TPCB_TARGET}C ttj=[$(read_node /sys/kernel/thermal/ttj)]"
+                log_diag "services: frs=$(getprop init.svc.frs) thermald=$(getprop init.svc.thermald) thermal_core=$(getprop init.svc.thermal_core)"
+            fi
+        fi
+        echo "OK log_mode=${LOG_MODE}"
+        return 0
+    fi
     cmd_apply 0 1
-    echo "OK preset=${PRESET} tj=${TJ_MAX} pcb=${TPCB_TARGET}"
+    echo "OK preset=${PRESET} tj=${TJ_MAX}C pcb=${TPCB_TARGET}C"
+}
+
+cmd_get_logs() {
+    if [ -s "$LOGFILE" ]; then
+        tail -n 150 "$LOGFILE" 2>/dev/null
+    else
+        echo "No logs recorded yet."
+    fi
+}
+
+cmd_clear_logs() {
+    mkdir -p /data/local/tmp 2>/dev/null
+    : > "$LOGFILE"
+    chmod 0644 "$LOGFILE" 2>/dev/null
+    : > /dev/.thermanull_log_init
+    log_info "Logs cleared"
+    echo "OK"
 }
 
 cmd_get_config() {
@@ -958,9 +995,11 @@ case "$1" in
     preset) cmd_preset "$2" "$3" ;;
     set) shift; cmd_set "$@" ;;
     get_config) cmd_get_config ;;
+    get_logs) cmd_get_logs ;;
+    clear_logs) cmd_clear_logs ;;
     status) cmd_status ;;
     *)
-        echo "Usage: $0 {boot|apply|preset <cooler|balanced|max|stock>|set <K=V ...>|get_config|status}" >&2
+        echo "Usage: $0 {boot|apply|preset <cooler|balanced|max|stock>|set <K=V ...>|get_config|get_logs|clear_logs|status}" >&2
         exit 1
         ;;
 esac

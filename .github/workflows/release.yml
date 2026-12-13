@@ -33,18 +33,13 @@ jobs:
       - name: Compute version and release mode
         id: meta
         run: |
-          SHOULD_RELEASE="false"
+          SHOULD_RELEASE="true"
           if [ "${{ github.event_name }}" = "workflow_dispatch" ]; then
             TAG="${{ github.event.inputs.tag }}"
-            SHOULD_RELEASE="true"
           elif [ "${{ github.ref_type }}" = "tag" ]; then
             TAG="${GITHUB_REF_NAME}"
-            SHOULD_RELEASE="true"
           else
             TAG="$(awk -F'=' '/^version=/ { print $2; exit }' module.prop | tr -d ' \t\r')"
-            if ! git ls-remote --exit-code --tags origin "refs/tags/${TAG}" >/dev/null 2>&1; then
-              SHOULD_RELEASE="true"
-            fi
           fi
 
           case "$TAG" in
@@ -137,6 +132,15 @@ jobs:
             git push origin main
           fi
 
+      - name: Sync release tag to main
+        if: steps.meta.outputs.should_release == 'true' && github.ref_type != 'tag'
+        run: |
+          TAG="${{ steps.meta.outputs.tag }}"
+          git config user.name "github-actions[bot]"
+          git config user.email "41898282+github-actions[bot]@users.noreply.github.com"
+          git tag -f "${TAG}"
+          git push -f origin "refs/tags/${TAG}"
+
       - name: Publish GitHub Release
         if: steps.meta.outputs.should_release == 'true'
         uses: softprops/action-gh-release@v2
@@ -146,3 +150,4 @@ jobs:
           name: Thermanull ${{ steps.meta.outputs.tag }}
           body_path: CHANGELOG.md
           files: dist/thermanull-${{ steps.meta.outputs.tag }}.zip
+          overwrite_files: true

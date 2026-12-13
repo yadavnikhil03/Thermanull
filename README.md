@@ -13,9 +13,9 @@ Hardware protections remain active regardless of profile:
 
 ## WebUI Controls
 Open **WebUI** from the module card in **KernelSU**, **APatch**, or **KsuWebUI / WebUI-X** (Magisk):
-- **Profiles:** `Cooler` (`88/57 °C`), `Balanced` (`95/60 °C`, default), `Performance` (`100/64 °C`), `Stock` (`85/53 °C`)
-- **Limits:** `CPU & GPU Limit` (`85–102 °C`) and `Motherboard Limit` (`53–65 °C`)
-- **Features:** Big-core thermal offload threshold, `sugov_ext` scheduler responsiveness, `frs` FPS unlock, charging heat protection, and `ATMC` app limit toggle
+- **Mode:** `Cooler` (`88/57 °C`), `Balanced` (`95/60 °C`, default), `Max` (`100/64 °C`), `Stock` (`85/53 °C`)
+- **Temperature Limits:** `CPU & GPU Limit` (`85–102 °C`) and `Phone Heat Limit` (`53–65 °C`)
+- **Options:** Stop stock limiters (`frs`/`thermald`), unlock game clocks (`ATMC`), charging heat guard, live **Logs** viewer (`Verbose Logging`, `Copy`, `Clear`), and **More** (core offload, scheduler ramp, reset)
 
 ## Compatibility
 - **KernelSU / KernelSU Next:** Works with or without a metamodule (`post-fs-data.sh` handles early PID-1 bind-mounts automatically when no overlay metamodule is installed).
