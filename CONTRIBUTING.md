@@ -34,6 +34,8 @@ su -c 'sh /data/adb/modules/thermanull/bin/thermanull_ctl.sh render max'
 
 1. Set `version` and `versionCode` (`X*10000 + Y*100 + Z`) in `module.prop` and add a `CHANGELOG.md` section.
 2. Merge to `main`, flash the CI artifact on a real phone, and check that it boots and Stock restores.
-3. `git tag vX.Y.Z && git push origin vX.Y.Z`
+3. On GitHub, open **Actions > Release > Run workflow** on `main`, or push a matching tag:
+   `git tag vX.Y.Z && git push origin vX.Y.Z`
 
-The release workflow publishes the ZIP and then updates `update.json`. Do not edit `update.json` by hand.
+The workflow runs all checks, publishes the ZIP, then updates `update.json`, which offers the version to every
+installed module. Do not edit `update.json` by hand, and do not release a build that has not run on a phone.

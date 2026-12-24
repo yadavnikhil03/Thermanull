@@ -10,29 +10,37 @@ permissions:
   contents: read
 
 jobs:
-  test:
+  lint:
     runs-on: ubuntu-latest
     steps:
-      - uses: actions/checkout@v4
+      - uses: actions/checkout@v7
+      - run: shellcheck -s sh -x customize.sh post-fs-data.sh service.sh action.sh uninstall.sh bin/*.sh
+      - run: node --check webroot/app.js
 
-      - name: Lint shell and WebUI
+  test:
+    name: test (${{ matrix.shell }})
+    runs-on: ubuntu-latest
+    strategy:
+      fail-fast: false
+      matrix:
+        shell: [dash, mksh] # mksh is Android's shell
+    steps:
+      - uses: actions/checkout@v7
+      - name: Use ${{ matrix.shell }} as sh
         run: |
-          shellcheck -s sh -x customize.sh post-fs-data.sh service.sh action.sh uninstall.sh bin/*.sh
-          node --check webroot/app.js
+          command -v ${{ matrix.shell }} || { sudo apt-get update -qq && sudo apt-get install -y -qq ${{ matrix.shell }}; }
+          mkdir -p "$RUNNER_TEMP/sh"
+          ln -s "$(command -v ${{ matrix.shell }})" "$RUNNER_TEMP/sh/sh"
+          echo "$RUNNER_TEMP/sh" >> "$GITHUB_PATH"
+      - run: python3 -m unittest discover -s tests -v
 
-      - name: Test with dash
-        run: python3 -m unittest discover -s tests
-
-      - name: Test with mksh (Android's shell)
-        run: |
-          sudo apt-get update -qq && sudo apt-get install -y -qq mksh
-          mkdir -p "$RUNNER_TEMP/mksh" && ln -s "$(command -v mksh)" "$RUNNER_TEMP/mksh/sh"
-          PATH="$RUNNER_TEMP/mksh:$PATH" python3 -m unittest discover -s tests
-
-      - name: Build module ZIP
-        run: python3 tools/build.py
-
-      - uses: actions/upload-artifact@v4
+  build:
+    needs: [lint, test]
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v7
+      - run: python3 tools/build.py
+      - uses: actions/upload-artifact@v7
         with:
           name: thermanull
           path: dist/*

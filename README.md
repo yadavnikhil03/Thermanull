@@ -1,9 +1,11 @@
 # Thermanull
 
 [![CI](https://github.com/yadavnikhil03/Thermanull/actions/workflows/ci.yml/badge.svg)](https://github.com/yadavnikhil03/Thermanull/actions/workflows/ci.yml)
+[![Release](https://img.shields.io/github/v/release/yadavnikhil03/Thermanull)](https://github.com/yadavnikhil03/Thermanull/releases/latest)
+[![License](https://img.shields.io/github/license/yadavnikhil03/Thermanull)](LICENSE)
 
 Root module that relaxes early thermal throttling on the **Nothing CMF Phone 2 Pro** (`Galaga`, Dimensity 7300 Pro
-`mt6878`, Android 15–16), within fixed limits.
+`mt6878`, Android 15 and 16 / SDK 35 and 36 only), within fixed limits.
 
 Factory policies start cutting CPU clocks at 37–45 °C shell temperature. Thermanull moves that to about 50 °C and
 raises the SoC and board targets, while keeping the factory 63 °C shell shutdown and charging thresholds.
@@ -11,6 +13,17 @@ raises the SoC and board targets, while keeping the factory 63 °C shell shutdow
 > [!WARNING]
 > Your phone will run hotter than factory, and heat ages the battery faster. Avoid Max while charging. You use this
 > at your own risk; see [Limits and safety](docs/SAFETY.md) for exact values.
+
+## Screenshots
+
+<p>
+  <img src="docs/screenshots/main-dark.png" width="24%" alt="Main screen, dark theme">
+  <img src="docs/screenshots/main-light.png" width="24%" alt="Main screen, light theme">
+  <img src="docs/screenshots/more.png" width="24%" alt="Core offload and scheduler options">
+  <img src="docs/screenshots/logs.png" width="24%" alt="Log viewer">
+</p>
+
+<sub>v1.1.0 WebUI rendered in a desktop browser with sample readings.</sub>
 
 ## Profiles
 
@@ -30,6 +43,11 @@ Custom targets are limited to 85–102 °C (SoC) and 53–65 °C (board).
 3. Open the WebUI from the module card. On Magisk, use KsuWebUI or WebUI X.
 
 No metamodule is needed. Installation stops on any other device or Android version.
+
+## Updates
+
+New versions come straight from this repository. Your root manager checks
+[`update.json`](update.json) and shows an **Update** button on the module card. Your settings are kept.
 
 ## If something goes wrong
 
