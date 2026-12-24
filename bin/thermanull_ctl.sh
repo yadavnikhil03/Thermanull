@@ -1,158 +1,106 @@
 #!/system/bin/sh
-# Bounded thermal config and runtime controller
+# Thermanull controller: renders bounded thermal policies and applies runtime settings.
+# Threshold rationale is documented in docs/SAFETY.md.
 
 MODDIR="${0%/*}/.."
-case "$MODDIR" in
-    /data/adb/modules/*) ;;
-    *)
-        if [ -d "/data/adb/modules/thermanull" ]; then
-            MODDIR="/data/adb/modules/thermanull"
-        fi
-        ;;
-esac
+# shellcheck source=bin/common.sh
+. "${0%/*}/common.sh"
 
-# Prepend root manager bins cleanly across Magisk, KernelSU, and APatch
-for extra_bin in /data/adb/ap/bin /data/adb/ksu/bin /data/adb/magisk /system/bin /vendor/bin; do
-    if [ -d "$extra_bin" ]; then
-        case ":$PATH:" in
-            *":$extra_bin:"*) ;;
-            *) PATH="${extra_bin}:${PATH}" ;;
-        esac
-    fi
-done
-export PATH
+LOCK_DIR="${STATE_DIR}/lock"
+SYS_THERMAL="${ROOT}/sys/kernel/thermal"
+CPUFREQ="${ROOT}/sys/devices/system/cpu/cpufreq"
+ATMC_SRC="${MODDIR}/overlays/atmc"
 
-CONF_DIR="/data/adb/thermanull"
-CONF_FILE="${CONF_DIR}/config.prop"
-ACTIVE_DIR="${CONF_DIR}/active"
-LOGFILE="/data/local/tmp/thermanull.log"
-LOCK_DIR="/dev/.thermanull_lock"
-
-# Enforce safe bounds regardless of caller input
+# Bounds are enforced here regardless of what the caller sends
 MIN_TJ_C=85
 MAX_TJ_C=102
 MIN_TPCB_C=53
 MAX_TPCB_C=65
 
-THERMAL_CONFS="
-thermal.conf
-thermal_mtbf.conf
-thermal_policy_00.conf
-thermal_policy_01.conf
-thermal_policy_02.conf
-thermal_policy_03.conf
-thermal_policy_04.conf
-thermal_policy_08.conf
-thermal_policy_09.conf
-thermal_policy_10.conf
-thermal_policy_11.conf
-thermal_policy_12.conf
-thermal_policy_13.conf
-thermal_policy_14.conf
-thermal_policy_15.conf
-"
-
-init_log() {
-    mkdir -p /data/local/tmp 2>/dev/null
-    if [ ! -e /dev/.thermanull_log_init ]; then
-        : > "$LOGFILE"
-        chmod 0644 "$LOGFILE" 2>/dev/null
-        : > /dev/.thermanull_log_init
-    fi
-}
-
-log_info() {
-    init_log
-    echo "$(date '+%Y-%m-%d %H:%M:%S' 2>/dev/null) | $*" >> "$LOGFILE"
+die() {
+    log_info "ERROR: $*"
+    echo "$*" >&2
+    exit 1
 }
 
 log_diag() {
-    [ "${LOG_MODE:-compact}" = "diagnostic" ] || return 0
+    [ "$LOG_MODE" = "diagnostic" ] || return 0
     log_info "[diag] $*"
 }
 
+# ---------------------------------------------------------------- locking
+
+lock_owner_alive() {
+    owner="$(cat "${LOCK_DIR}/pid" 2>/dev/null)"
+    [ -n "$owner" ] && grep -q thermanull_ctl "/proc/${owner}/cmdline" 2>/dev/null
+}
+
 acquire_lock() {
+    mkdir -p "$STATE_DIR"
     tries=0
     while ! mkdir "$LOCK_DIR" 2>/dev/null; do
         tries=$((tries + 1))
-        [ "$tries" -ge 30 ] && break
+        # One second of grace covers the gap between mkdir and writing the pid
+        if [ "$tries" -ge 5 ] && ! lock_owner_alive; then
+            rm -rf "$LOCK_DIR"
+            continue
+        fi
+        [ "$tries" -ge 50 ] && die "Another Thermanull change is still running"
         sleep 0.2
     done
+    echo $$ > "${LOCK_DIR}/pid"
+    trap 'rm -rf "$LOCK_DIR"' EXIT
+    trap 'exit 1' HUP INT TERM
 }
 
-release_lock() {
-    rmdir "$LOCK_DIR" 2>/dev/null
-}
-
-read_node_into() {
-    _out_var="$1"
-    _path="$2"
-    _val=""
-    if [ -r "$_path" ]; then
-        IFS= read -r _val < "$_path" 2>/dev/null || true
-        _val="${_val#"${_val%%[![:space:]]*}"}"
-        _val="${_val%"${_val##*[![:space:]]}"}"
-    fi
-    eval "$_out_var=\$_val"
-}
+# ---------------------------------------------------------------- small helpers
 
 read_node() {
-    read_node_into _rn "$1"
-    printf '%s' "$_rn"
+    # Builtins only: status reads dozens of nodes every few seconds
+    node=""
+    [ -r "$1" ] && IFS= read -r node < "$1" 2>/dev/null
+    printf '%s' "$node"
 }
 
-json_escape() {
-    case "$1" in
-        *'"'*|*'\'*|*[[:cntrl:]]*)
-            printf '%s' "$1" | tr '\n\r\t' '   ' | sed 's/\\/\\\\/g;s/"/\\"/g'
-            ;;
-        *)
-            printf '%s' "$1"
-            ;;
-    esac
+write_node() {
+    [ -w "$2" ] || return 0
+    echo "$1" > "$2" 2>/dev/null
+}
+
+json_str() {
+    printf '"%s"' "$(printf '%s' "$1" | tr '\n\r\t' '   ' | sed 's/\\/\\\\/g;s/"/\\"/g')"
 }
 
 clamp_int() {
-    val="$1"
-    lo="$2"
-    hi="$3"
-    def="$4"
-    case "$val" in
-        ''|*[!0-9-]*) echo "$def"; return ;;
+    case "$1" in
+        ''|*[!0-9]*|????*) echo "$4"; return ;;
     esac
-    if [ "$val" -lt "$lo" ] 2>/dev/null; then
-        echo "$lo"
-    elif [ "$val" -gt "$hi" ] 2>/dev/null; then
-        echo "$hi"
+    # Drop leading zeros so shell arithmetic never sees octal
+    val="${1#"${1%%[!0]*}"}"
+    val="${val:-0}"
+    if [ "$val" -lt "$2" ]; then
+        echo "$2"
+    elif [ "$val" -gt "$3" ]; then
+        echo "$3"
     else
         echo "$val"
     fi
 }
 
-set_preset_defaults() {
+# ---------------------------------------------------------------- configuration
+
+use_preset() {
+    PRESET="$1"
+    CORE_ISOLATE="safe"
+    STOP_FRS=1
+    ATMC_MODE="turbo"
+    CHARGER_GUARD="always"
+    PERF_TUNE="balanced"
     case "$1" in
-        cooler)
-            PRESET="cooler"
-            TJ_MAX=88
-            TPCB_TARGET=57
-            CORE_ISOLATE="safe"
-            STOP_FRS=1
-            ATMC_MODE="turbo"
-            CHARGER_GUARD="always"
-            PERF_TUNE="balanced"
-            ;;
-        max)
-            PRESET="max"
-            TJ_MAX=100
-            TPCB_TARGET=64
-            CORE_ISOLATE="relaxed"
-            STOP_FRS=1
-            ATMC_MODE="turbo"
-            CHARGER_GUARD="always"
-            PERF_TUNE="snappy"
-            ;;
+        cooler) TJ_MAX=88; TPCB_TARGET=57 ;;
+        balanced) TJ_MAX=95; TPCB_TARGET=60 ;;
+        max) TJ_MAX=100; TPCB_TARGET=64; CORE_ISOLATE="relaxed"; PERF_TUNE="snappy" ;;
         stock)
-            PRESET="stock"
             TJ_MAX=85
             TPCB_TARGET=53
             CORE_ISOLATE="stock"
@@ -161,103 +109,53 @@ set_preset_defaults() {
             CHARGER_GUARD="stock"
             PERF_TUNE="stock"
             ;;
-        balanced|*)
-            PRESET="balanced"
-            TJ_MAX=95
-            TPCB_TARGET=60
-            CORE_ISOLATE="safe"
-            STOP_FRS=1
-            ATMC_MODE="turbo"
-            CHARGER_GUARD="always"
-            PERF_TUNE="balanced"
-            ;;
+        *) return 1 ;;
     esac
 }
 
-load_config() {
-    set_preset_defaults "balanced"
-    LOG_MODE="compact"
-
-    if [ -f "$CONF_FILE" ]; then
-        while IFS='=' read -r k v; do
-            k="${k#"${k%%[![:space:]]*}"}"
-            k="${k%"${k##*[![:space:]]}"}"
-            v="${v#"${v%%[![:space:]]*}"}"
-            v="${v%"${v##*[![:space:]]}"}"
-            case "$k" in
-                ''|\#*) continue ;;
-                PRESET) PRESET="$v" ;;
-                TJ_MAX) TJ_MAX="$v" ;;
-                TPCB_TARGET) TPCB_TARGET="$v" ;;
-                CORE_ISOLATE) CORE_ISOLATE="$v" ;;
-                STOP_FRS) STOP_FRS="$v" ;;
-                ATMC_MODE) ATMC_MODE="$v" ;;
-                CHARGER_GUARD) CHARGER_GUARD="$v" ;;
-                PERF_TUNE) PERF_TUNE="$v" ;;
-                LOG_MODE) LOG_MODE="$v" ;;
-            esac
-        done < "$CONF_FILE"
-    fi
-
-    validate_config
+set_key() {
+    case "$1" in
+        PRESET) PRESET="$2" ;;
+        TJ_MAX) TJ_MAX="$2" ;;
+        TPCB_TARGET) TPCB_TARGET="$2" ;;
+        CORE_ISOLATE) CORE_ISOLATE="$2" ;;
+        STOP_FRS) STOP_FRS="$2" ;;
+        ATMC_MODE) ATMC_MODE="$2" ;;
+        CHARGER_GUARD) CHARGER_GUARD="$2" ;;
+        PERF_TUNE) PERF_TUNE="$2" ;;
+        LOG_MODE) LOG_MODE="$2" ;;
+        *) return 1 ;;
+    esac
 }
 
 validate_config() {
-    case "$PRESET" in
-        cooler|balanced|max|stock|custom) ;;
-        *) PRESET="balanced" ;;
-    esac
     TJ_MAX="$(clamp_int "$TJ_MAX" "$MIN_TJ_C" "$MAX_TJ_C" 95)"
     TPCB_TARGET="$(clamp_int "$TPCB_TARGET" "$MIN_TPCB_C" "$MAX_TPCB_C" 60)"
-    case "$CORE_ISOLATE" in
-        stock|safe|relaxed) ;;
-        *) CORE_ISOLATE="safe" ;;
-    esac
-    case "$STOP_FRS" in
-        0|1) ;;
-        *) STOP_FRS=1 ;;
-    esac
-    case "$ATMC_MODE" in
-        turbo|stock) ;;
-        *) ATMC_MODE="turbo" ;;
-    esac
-    case "$CHARGER_GUARD" in
-        always|stock) ;;
-        *) CHARGER_GUARD="always" ;;
-    esac
-    case "$PERF_TUNE" in
-        stock|balanced|snappy) ;;
-        *) PERF_TUNE="balanced" ;;
-    esac
-    case "$LOG_MODE" in
-        compact|diagnostic) ;;
-        *) LOG_MODE="compact" ;;
-    esac
+    case "$CORE_ISOLATE" in stock|safe|relaxed) ;; *) CORE_ISOLATE="safe" ;; esac
+    case "$STOP_FRS" in 0|1) ;; *) STOP_FRS=1 ;; esac
+    case "$ATMC_MODE" in turbo|stock) ;; *) ATMC_MODE="turbo" ;; esac
+    case "$CHARGER_GUARD" in always|stock) ;; *) CHARGER_GUARD="always" ;; esac
+    case "$PERF_TUNE" in stock|balanced|snappy) ;; *) PERF_TUNE="balanced" ;; esac
+    case "$LOG_MODE" in compact|diagnostic) ;; *) LOG_MODE="compact" ;; esac
 }
 
-write_webroot_config() {
-    [ -d "${MODDIR}/webroot" ] || return 0
-    _ver="v1.0.0"
-    if [ -r "${MODDIR}/module.prop" ]; then
-        while IFS='=' read -r _mk _mv; do
-            if [ "$_mk" = "version" ]; then
-                _mv="${_mv%"${_mv##*[![:space:]]}"}"
-                [ -n "$_mv" ] && _ver="$_mv"
-                break
-            fi
-        done < "${MODDIR}/module.prop"
+load_config() {
+    use_preset balanced
+    LOG_MODE="compact"
+    if [ -f "$CONF_FILE" ]; then
+        while IFS='=' read -r k v; do
+            set_key "$k" "$(printf '%s' "$v" | tr -d ' \t\r')"
+        done < "$CONF_FILE"
     fi
-    cat > "${MODDIR}/webroot/config.json.tmp" <<EOF
-{"version":"${_ver}","config":{"preset":"${PRESET}","tj_max":${TJ_MAX},"tpcb_target":${TPCB_TARGET},"core_isolate":"${CORE_ISOLATE}","stop_frs":${STOP_FRS},"atmc_mode":"${ATMC_MODE}","charger_guard":"${CHARGER_GUARD}","perf_tune":"${PERF_TUNE}","log_mode":"${LOG_MODE}"}}
-EOF
-    mv "${MODDIR}/webroot/config.json.tmp" "${MODDIR}/webroot/config.json" 2>/dev/null
-    chmod 0644 "${MODDIR}/webroot/config.json" 2>/dev/null
+    # A named preset always means its current definition; only "custom" keeps loose values
+    [ "$PRESET" = "custom" ] || use_preset "$PRESET" || use_preset balanced
+    validate_config
 }
 
 save_config() {
     validate_config
-    mkdir -p "$CONF_DIR" 2>/dev/null
-    cat > "${CONF_FILE}.tmp" <<EOF
+    mkdir -p "$CONF_DIR"
+    if ! cat > "${CONF_FILE}.tmp" <<CFG || ! mv "${CONF_FILE}.tmp" "$CONF_FILE"
 PRESET=${PRESET}
 TJ_MAX=${TJ_MAX}
 TPCB_TARGET=${TPCB_TARGET}
@@ -267,97 +165,69 @@ ATMC_MODE=${ATMC_MODE}
 CHARGER_GUARD=${CHARGER_GUARD}
 PERF_TUNE=${PERF_TUNE}
 LOG_MODE=${LOG_MODE}
-EOF
-    mv "${CONF_FILE}.tmp" "$CONF_FILE"
-    chmod 0644 "$CONF_FILE" 2>/dev/null
-    write_webroot_config
+CFG
+    then
+        die "Could not save settings"
+    fi
 }
 
-# Vendor .conf cipher: shift ASCII 32..122 by +(col % 10) mod 91
-encrypt_conf_stream() {
-    /system/bin/awk '
-    BEGIN {
-        for (i = 32; i <= 122; i++) ord[sprintf("%c", i)] = i
-        for (i = 0; i < 91; i++) chr[i] = sprintf("%c", 32 + i)
-    }
+config_json() {
+    printf '{"preset":"%s","tj_max":%s,"tpcb_target":%s,"core_isolate":"%s","stop_frs":%s,"atmc_mode":"%s","charger_guard":"%s","perf_tune":"%s","log_mode":"%s"}' \
+        "$PRESET" "$TJ_MAX" "$TPCB_TARGET" "$CORE_ISOLATE" "$STOP_FRS" \
+        "$ATMC_MODE" "$CHARGER_GUARD" "$PERF_TUNE" "$LOG_MODE"
+}
+
+# ---------------------------------------------------------------- policy rendering
+
+# Vendor .conf encoding: printable ASCII 32..122 shifted by (column % 10), mod 91.
+# $1 is 1 to encode, -1 to decode.
+conf_codec() {
+    LC_ALL=C awk -v dir="$1" '
+    BEGIN { for (i = 32; i <= 122; i++) ord[sprintf("%c", i)] = i - 32 }
     {
         out = ""
         n = length($0)
         for (i = 1; i <= n; i++) {
             ch = substr($0, i, 1)
-            if (ch in ord) {
-                out = out chr[(ord[ch] - 32 + ((i - 1) % 10)) % 91]
-            } else {
-                out = out ch
-            }
+            if (ch in ord) ch = sprintf("%c", 32 + (ord[ch] + dir * ((i - 1) % 10) + 91) % 91)
+            out = out ch
         }
         print out
     }'
 }
 
+# $1 = charger-cooler mode, $2 = charger threshold set (a|b)
 render_plain_conf() {
-    fname="$1"
-    tj_max_mc=$((TJ_MAX * 1000))
-    tj_min_c=$((TJ_MAX - 9))
-    [ "$tj_min_c" -lt 76 ] && tj_min_c=76
-    tj_min_mc=$((tj_min_c * 1000))
-    tj_steady_c=$((TJ_MAX - 4))
-    [ "$tj_steady_c" -lt 78 ] && tj_steady_c=78
-    tj_steady_mc=$((tj_steady_c * 1000))
+    # d is how far the board target sits above factory (0..12)
+    d=$((TPCB_TARGET - 53))
 
-    tpcb_mc=$((TPCB_TARGET * 1000))
-    tpcb_trip_c=$((TPCB_TARGET - 3))
-    [ "$tpcb_trip_c" -lt 50 ] && tpcb_trip_c=50
-    tpcb_trip_mc=$((tpcb_trip_c * 1000))
-
-    # High-temp clock shelf starts above normal skin range (default >=50C shell)
+    # CPU clock shelf. Capped so the last performance step ends at 58C shell,
+    # leaving room for the 60C backstop below the 63C factory shutdown.
     sh0=$((TPCB_TARGET - 10))
     [ "$sh0" -lt 46 ] && sh0=46
-    sh1=$((sh0 + 2))
-    sh2=$((sh0 + 4))
-    sh3=$((sh0 + 6))
+    [ "$sh0" -gt 52 ] && sh0=52
+    shelf="[$((sh0))000, $((sh0 + 2))000, $((sh0 + 4))000, $((sh0 + 6))000, 60000]"
 
     case "$CORE_ISOLATE" in
-        stock)   iso_thr="[64000, 60000, 60000, 56000]" ;;
+        stock) iso_thr="[64000, 60000, 60000, 56000]" ;;
         relaxed) iso_thr="[73000, 71000, 69000, 68000]" ;;
-        safe|*)  iso_thr="[70000, 68000, 66000, 65000]" ;;
+        *) iso_thr="[70000, 68000, 66000, 65000]" ;;
     esac
 
-    chg_mode="disabled"
-    if [ "$CHARGER_GUARD" = "always" ]; then
-        chg_mode="enabled"
-    else
-        case "$fname" in
-            thermal_mtbf.conf|thermal_policy_09.conf|thermal_policy_10.conf) chg_mode="enabled" ;;
-        esac
-    fi
-    case "$fname" in
-        thermal_mtbf.conf|thermal_policy_09.conf)
-            chg_thr="[45000, 48000, 51500, 58000]" ;;
-        *)
-            chg_thr="[44000, 46500, 49000, 56500]" ;;
+    # Factory charger thresholds, never raised
+    case "$2" in
+        b) chg_thr="[45000, 48000, 51500, 58000]" ;;
+        *) chg_thr="[43000, 45000, 46500, 56000]" ;;
     esac
 
-    # Match Android ThermalHAL SKIN levels to selected PCB limit
-    hal_light=$(( (TPCB_TARGET - 14) * 1000 ))
-    hal_mod=$(( (TPCB_TARGET - 10) * 1000 ))
-    hal_sev=$(( (TPCB_TARGET - 6) * 1000 ))
-    hal_crit=$(( (TPCB_TARGET - 2) * 1000 ))
-    hal_emerg=$(( (TPCB_TARGET + 2) * 1000 ))
-    hal_shut=$(( (TPCB_TARGET + 10) * 1000 ))
-
-    cat <<EOF
+    cat <<CONF
 [policy_type]
-# Custom thermal profile (HW_protection=enabled)
+# Custom thermal profile
 permanent= No
 
 [LTF]
 thermal_zone= soc_max
 mode= enabled
-
-[LTF-disable-throttling]
-# Keep SW shutdown and 119C LVTS HW reboot protections active
-HW_protection= enabled
 
 [vtskin-param]
 sensor= vtskin1
@@ -389,29 +259,29 @@ mode= disabled
 
 [mtk-skin-control]
 sensor= ap_ntc
-max_target_tj= ${tj_max_mc}
-min_target_tj= ${tj_min_mc}
-trip_tpcb= ${tpcb_trip_mc}
-target_tpcb= ${tpcb_mc}
+max_target_tj= $((TJ_MAX * 1000))
+min_target_tj= 60000
+trip_tpcb= $((TPCB_TARGET * 1000 - 3000))
+target_tpcb= $((TPCB_TARGET * 1000))
 atc_mode= disable
 polling_time= 1
-steady_target_tj= ${tj_steady_mc}
+steady_target_tj= $((TJ_MAX * 1000 - 4000))
 
 [mtk-cpu-table-mapping]
 mode= enabled
 sensor= shell_max
 cluster= 0
-threshold= [${sh0}000, ${sh1}000, ${sh2}000, ${sh3}000]
-hysteresis= [2000, 2000, 2000, 2000]
-freq= [2000000, 1900000, 1700000, 1400000]
+threshold= ${shelf}
+hysteresis= [2000, 2000, 2000, 2000, 2000]
+freq= [2000000, 1900000, 1700000, 1400000, 1200000]
 
 [mtk-cpu-table-mapping]
 mode= enabled
 sensor= shell_max
 cluster= 1
-threshold= [${sh0}000, ${sh1}000, ${sh2}000, ${sh3}000]
-hysteresis= [2000, 2000, 2000, 2000]
-freq= [2500000, 2300000, 2100000, 1800000]
+threshold= ${shelf}
+hysteresis= [2000, 2000, 2000, 2000, 2000]
+freq= [2500000, 2300000, 2100000, 1800000, 1000000]
 
 [mtk-cpu-isolate]
 mode= enabled
@@ -421,7 +291,7 @@ threshold= ${iso_thr}
 hysteresis= [2000, 2000, 2000, 2000]
 
 [charger-cooler]
-mode= ${chg_mode}
+mode= $1
 sensor= ap_ntc
 threshold= ${chg_thr}
 hysteresis= [2000, 2000, 2000, 2000]
@@ -431,576 +301,391 @@ current= [1800, 1000, 500, 0]
 type= SKIN
 sensor= shell_max
 level= [light, moderate, severe, critical, emergency, shutdown]
-threshold= [${hal_light}, ${hal_mod}, ${hal_sev}, ${hal_crit}, ${hal_emerg}, ${hal_shut}]
-EOF
+threshold= [$((39000 + d * 500)), $((43000 + d * 500)), $((44000 + d * 750)), $((50000 + d * 500)), $((54000 + d * 333)), 63000]
+CONF
 }
 
-render_turbo_atmc_json() {
-    cat <<'EOF'
-{
-    "version": 2,
-    "scenes_config": [
-        {
-            "scene": "default_scene",
-            "level_configs": [
-                {
-                    "level": 4,
-                    "unit_configs": {
-                        "cpu": 0,
-                        "gpu": 0,
-                        "thermal_disable": 1
-                    }
-                },
-                {
-                    "level": 13,
-                    "unit_configs": {
-                        "wifi_ap_temperature": 1
-                    }
-                }
-            ]
-        },
-        {
-            "scene": "game",
-            "level_configs": [
-                {
-                    "level": 4,
-                    "unit_configs": {
-                        "cpu": 0,
-                        "gpu": 0,
-                        "thermal_disable": 1
-                    }
-                }
-            ]
-        },
-        {
-            "scene": "game_performance",
-            "level_configs": [
-                {
-                    "level": 4,
-                    "unit_configs": {
-                        "cpu": 0,
-                        "gpu": 0,
-                        "thermal_disable": 1
-                    }
-                }
-            ]
-        },
-        {
-            "scene": "ntcamera_video_recording",
-            "level_configs": [
-                {
-                    "level": 14,
-                    "unit_configs": {
-                        "disableCamera": 1
-                    }
-                }
-            ]
-        }
-    ],
-    "apps_config": [],
-    "buffer_rate_config": []
-}
-EOF
-}
-
+# Build the whole overlay set beside the live one and swap it in only when complete.
 generate_active_overlays() {
-    mkdir -p "${ACTIVE_DIR}/thermal" "${ACTIVE_DIR}/advance_thermal_mitigation" 2>/dev/null
+    new="${ACTIVE_DIR}.new"
+    rm -rf "$new"
+    if [ "$PRESET" = "stock" ]; then
+        # Factory means the phone's own files, not a copy from some other firmware
+        rm -rf "$ACTIVE_DIR"
+        return 0
+    fi
+    mkdir -p "${new}/thermal" "${new}/advance_thermal_mitigation" "${new}/.cache" || return 1
 
-    if [ "$PRESET" = "stock" ] && [ -d "${MODDIR}/defaults/stock/thermal" ]; then
-        for f in $THERMAL_CONFS; do
-            if [ -f "${MODDIR}/defaults/stock/thermal/${f}" ]; then
-                cp -f "${MODDIR}/defaults/stock/thermal/${f}" "${ACTIVE_DIR}/thermal/${f}.tmp"
-                mv "${ACTIVE_DIR}/thermal/${f}.tmp" "${ACTIVE_DIR}/thermal/${f}"
-            fi
-        done
-    else
-        # Render unique charger/threshold permutations once instead of running awk 15 times
-        enc_es="${ACTIVE_DIR}/thermal/.cache_es"
-        enc_em="${ACTIVE_DIR}/thermal/.cache_em"
-        enc_ds="${ACTIVE_DIR}/thermal/.cache_ds"
+    for f in $THERMAL_CONFS; do
+        mode="disabled"
+        thr="a"
+        # Policies whose factory version enables the charger cooler always keep it
+        case "$f" in thermal_mtbf.conf|thermal_policy_09.conf|thermal_policy_10.conf) mode="enabled" ;; esac
+        case "$f" in thermal_mtbf.conf|thermal_policy_08.conf|thermal_policy_09.conf|thermal_policy_11.conf) thr="b" ;; esac
+        [ "$CHARGER_GUARD" = "always" ] && mode="enabled"
 
-        old_chg="$CHARGER_GUARD"
-        CHARGER_GUARD="always"
-        render_plain_conf "thermal.conf" | encrypt_conf_stream > "$enc_es"
-        render_plain_conf "thermal_mtbf.conf" | encrypt_conf_stream > "$enc_em"
-        if [ "$old_chg" != "always" ]; then
-            CHARGER_GUARD="stock"
-            render_plain_conf "thermal.conf" | encrypt_conf_stream > "$enc_ds"
+        enc="${new}/.cache/${mode}_${thr}"
+        if [ ! -f "$enc" ]; then
+            render_plain_conf "$mode" "$thr" > "${enc}.plain" || return 1
+            conf_codec 1 < "${enc}.plain" > "$enc" || return 1
+            # An empty or garbled policy would leave thermal_core without limits
+            [ -s "$enc" ] && conf_codec -1 < "$enc" | cmp -s - "${enc}.plain" || return 1
         fi
-        CHARGER_GUARD="$old_chg"
+        cp "$enc" "${new}/thermal/${f}" || return 1
+    done
+    rm -rf "${new}/.cache"
 
-        for f in $THERMAL_CONFS; do
-            case "$f" in
-                thermal_mtbf.conf|thermal_policy_09.conf) src_tpl="$enc_em" ;;
-                thermal_policy_10.conf) src_tpl="$enc_es" ;;
-                *)
-                    if [ "$CHARGER_GUARD" = "always" ]; then
-                        src_tpl="$enc_es"
-                    else
-                        src_tpl="$enc_ds"
-                    fi
-                    ;;
-            esac
-            cp -f "$src_tpl" "${ACTIVE_DIR}/thermal/${f}.tmp"
-            mv "${ACTIVE_DIR}/thermal/${f}.tmp" "${ACTIVE_DIR}/thermal/${f}"
+    if [ "$ATMC_MODE" = "turbo" ]; then
+        for f in $ATMC_FILES; do
+            cp "${ATMC_SRC}/${f}" "${new}/advance_thermal_mitigation/${f}" || return 1
         done
-        rm -f "$enc_es" "$enc_em" "$enc_ds" 2>/dev/null
     fi
 
-    if [ "$ATMC_MODE" = "stock" ] && [ -d "${MODDIR}/defaults/stock/advance_thermal_mitigation" ]; then
-        for jf in atmc.json atmc_ind.json; do
-            if [ -f "${MODDIR}/defaults/stock/advance_thermal_mitigation/${jf}" ]; then
-                cp -f "${MODDIR}/defaults/stock/advance_thermal_mitigation/${jf}" "${ACTIVE_DIR}/advance_thermal_mitigation/${jf}.tmp"
-                mv "${ACTIVE_DIR}/advance_thermal_mitigation/${jf}.tmp" "${ACTIVE_DIR}/advance_thermal_mitigation/${jf}"
-            fi
-        done
-    else
-        atmc_tpl="${ACTIVE_DIR}/advance_thermal_mitigation/.cache_atmc"
-        render_turbo_atmc_json > "$atmc_tpl"
-        for jf in atmc.json atmc_ind.json; do
-            cp -f "$atmc_tpl" "${ACTIVE_DIR}/advance_thermal_mitigation/${jf}.tmp"
-            mv "${ACTIVE_DIR}/advance_thermal_mitigation/${jf}.tmp" "${ACTIVE_DIR}/advance_thermal_mitigation/${jf}"
-        done
-        rm -f "$atmc_tpl" 2>/dev/null
-    fi
-
-    chmod 0755 "$ACTIVE_DIR" "${ACTIVE_DIR}/thermal" "${ACTIVE_DIR}/advance_thermal_mitigation" 2>/dev/null
-    chmod 0644 "${ACTIVE_DIR}/thermal"/*.conf "${ACTIVE_DIR}/advance_thermal_mitigation"/*.json 2>/dev/null
-    chcon -R u:object_r:vendor_configs_file:s0 "$ACTIVE_DIR" 2>/dev/null
+    module_prop versionCode > "${new}/.version"
+    find "$new" -type d -exec chmod 0755 {} +
+    find "$new" -type f -exec chmod 0644 {} +
+    chcon -R u:object_r:vendor_configs_file:s0 "$new" 2>/dev/null
+    rm -rf "$ACTIVE_DIR"
+    mv "$new" "$ACTIVE_DIR"
 }
 
-# Unmount only module-owned binds in PID 1 so overlay stacks don't duplicate
-unmount_thermanull_binds() {
-    dst="$1"
+# ---------------------------------------------------------------- runtime
+
+svc_state() {
+    getprop "init.svc.$1"
+}
+
+# Restart thermal_core and confirm that it stays up
+restart_thermal_core() {
+    [ -n "$(svc_state thermal_core)" ] || return 0
+    stop thermal_core 2>/dev/null
     tries=0
-    while [ "$tries" -lt 2 ]; do
-        has_bind="$(/system/bin/awk -v p="$dst" '$5 == p && ($4 ~ /thermanull/) { print 1; exit }' /proc/1/mountinfo 2>/dev/null)"
-        [ "$has_bind" = "1" ] || break
-        nsenter -t 1 -m -- umount "$dst" 2>/dev/null || umount "$dst" 2>/dev/null || break
+    while [ "$(svc_state thermal_core)" != "stopped" ] && [ "$tries" -lt 10 ]; do
+        sleep 0.1
         tries=$((tries + 1))
     done
+    start thermal_core 2>/dev/null
+    thermal_core_healthy
 }
 
-sync_bind_mounts() {
-    mounted_now=0
-    already_ok=0
-    rebound_thermal=0
-
-    for sub in thermal advance_thermal_mitigation; do
-        src_dir="${ACTIVE_DIR}/${sub}"
-        dst_dir="/vendor/etc/${sub}"
-        [ -d "$src_dir" ] && [ -d "$dst_dir" ] || continue
-        for src in "$src_dir"/*; do
-            [ -f "$src" ] || continue
-            name="${src##*/}"
-            dst="${dst_dir}/${name}"
-            [ -e "$dst" ] || continue
-            if cmp -s "$src" "$dst" 2>/dev/null; then
-                already_ok=$((already_ok + 1))
-                continue
-            fi
-            unmount_thermanull_binds "$dst"
-            chcon u:object_r:vendor_configs_file:s0 "$src" 2>/dev/null
-            if nsenter -t 1 -m -- mount -o bind "$src" "$dst" 2>/dev/null || mount -o bind "$src" "$dst" 2>/dev/null; then
-                if cmp -s "$src" "$dst" 2>/dev/null; then
-                    mounted_now=$((mounted_now + 1))
-                    [ "$sub" = "thermal" ] && rebound_thermal=1
-                fi
-            fi
-        done
-    done
-    log_diag "Mount sync: matched=${already_ok}, rebound=${mounted_now}, reload_tc=${rebound_thermal}"
+thermal_core_healthy() {
+    [ -n "$(svc_state thermal_core)" ] || return 0
+    sleep 1
+    [ "$(svc_state thermal_core)" = "running" ] || return 1
+    sleep 0.5
+    [ "$(svc_state thermal_core)" = "running" ]
 }
 
-apply_runtime_settings() {
-    force_tc_reload="${1:-0}"
-    quick_mode="${2:-0}"
-
+# Factory limiters. Only services this module stopped are ever started again.
+sync_services() {
     for svc in frs thermald; do
-        cur_svc="$(getprop "init.svc.${svc}")"
-        [ -n "$cur_svc" ] || continue
         if [ "$STOP_FRS" -eq 1 ]; then
-            if [ "$cur_svc" != "stopped" ]; then
+            if [ "$(svc_state "$svc")" = "running" ]; then
                 stop "$svc" 2>/dev/null
-                log_diag "Stopped service ${svc}"
+                : > "${STATE_DIR}/stopped_${svc}"
+                limits_changed=1
+                log_diag "Stopped ${svc}"
             fi
-        else
-            if [ "$cur_svc" != "running" ]; then
-                start "$svc" 2>/dev/null
-                log_diag "Started stock service ${svc}"
-            fi
+        elif [ -e "${STATE_DIR}/stopped_${svc}" ]; then
+            start "$svc" 2>/dev/null
+            rm -f "${STATE_DIR}/stopped_${svc}"
+            log_diag "Started ${svc}"
         fi
     done
+}
 
-    # Keep thermal_core running; restart only on .conf mount change or explicit reload
-    if [ "$rebound_thermal" -eq 1 ] || [ "$force_tc_reload" -eq 1 ]; then
-        stop thermal_core 2>/dev/null
-        tc_wait=0
-        while [ "$(getprop init.svc.thermal_core)" != "stopped" ] && [ "$tc_wait" -lt 8 ]; do
-            sleep 0.1
-            tc_wait=$((tc_wait + 1))
-        done
-        start thermal_core 2>/dev/null
-        if [ "$quick_mode" -eq 1 ]; then
-            sleep 0.35
-        else
-            sleep 1.5
-        fi
-    elif [ "$(getprop init.svc.thermal_core)" != "running" ]; then
-        start thermal_core 2>/dev/null
-        if [ "$quick_mode" -eq 1 ]; then
-            sleep 0.35
-        else
-            sleep 1.5
-        fi
+soc_is_cool() {
+    for tz in "${ROOT}"/sys/class/thermal/thermal_zone*; do
+        [ "$(read_node "$tz/type")" = "soc_max" ] || continue
+        raw="$(read_node "$tz/temp")"
+        case "$raw" in ''|*[!0-9]*) return 1 ;; esac
+        [ "$raw" -gt 0 ] && [ "$raw" -lt 70000 ]
+        return
+    done
+    return 1
+}
+
+# A limiter that was just stopped can leave its last CPU/GPU cap behind. Lift it, but never
+# while hot, and never touch charger, modem, camera, display or unknown coolers.
+clear_stale_caps() {
+    if ! soc_is_cool; then
+        log_diag "Leaving current CPU/GPU caps in place (SoC warm or unreadable)"
+        return 0
     fi
-
-    tj_max_mc=$((TJ_MAX * 1000))
-    tj_min_c=$((TJ_MAX - 9))
-    [ "$tj_min_c" -lt 76 ] && tj_min_c=76
-    tj_min_mc=$((tj_min_c * 1000))
-    tpcb_mc=$((TPCB_TARGET * 1000))
-
-    if [ -d /sys/kernel/thermal ]; then
-        [ -w /sys/kernel/thermal/max_ttj ] && echo "MAX_TTJ ${tj_max_mc} ${tj_max_mc} ${tj_max_mc}" > /sys/kernel/thermal/max_ttj 2>/dev/null
-        [ -w /sys/kernel/thermal/ttj ] && echo "TTJ ${tj_max_mc} ${tj_max_mc} ${tj_max_mc}" > /sys/kernel/thermal/ttj 2>/dev/null
-        if [ "$PRESET" = "stock" ]; then
-            [ -w /sys/kernel/thermal/min_ttj ] && echo "MIN_TTJ 50000" > /sys/kernel/thermal/min_ttj 2>/dev/null
-        else
-            [ -w /sys/kernel/thermal/min_ttj ] && echo "MIN_TTJ ${tj_min_mc}" > /sys/kernel/thermal/min_ttj 2>/dev/null
-        fi
-        [ -w /sys/kernel/thermal/target_tpcb ] && echo "$tpcb_mc" > /sys/kernel/thermal/target_tpcb 2>/dev/null
-    fi
-
-    # Leave charger/battery coolers intact for charging safety
-    for cdev in /sys/class/thermal/cooling_device*; do
-        [ -d "$cdev" ] || continue
-        read_node_into ctype "$cdev/type"
-        case "$ctype" in
-            *charger*|*battery*) continue ;;
+    for cdev in "${ROOT}"/sys/class/thermal/cooling_device*; do
+        case "$(read_node "$cdev/type")" in
+            thermal-cpufreq-*|cpufreq-*|thermal-devfreq-*) write_node 0 "$cdev/cur_state" ;;
         esac
-        read_node_into ccur "$cdev/cur_state"
-        if [ -n "$ccur" ] && [ "$ccur" -gt 0 ] 2>/dev/null && [ -w "$cdev/cur_state" ]; then
-            echo 0 > "$cdev/cur_state" 2>/dev/null
-            log_diag "Reset cooler ${ctype}: ${ccur} -> 0"
-        fi
     done
+    for pol in "$CPUFREQ"/policy*; do
+        hw_max="$(read_node "$pol/cpuinfo_max_freq")"
+        [ -n "$hw_max" ] && write_node "$hw_max" "$pol/scaling_max_freq"
+    done
+}
 
-    # Keep sugov_ext governor so idle clocks stay low
-    for pol in /sys/devices/system/cpu/cpufreq/policy*; do
-        [ -d "$pol" ] || continue
-        read_node_into max_hw "$pol/cpuinfo_max_freq"
-        [ -n "$max_hw" ] && [ -w "$pol/scaling_max_freq" ] && echo "$max_hw" > "$pol/scaling_max_freq" 2>/dev/null
+# Remember the kernel's own value the first time a node is changed in this boot
+tune_node() {
+    saved="${STATE_DIR}/orig_$(echo "$2" | tr '/' '_')"
+    [ -w "$2" ] || return 0
+    [ -e "$saved" ] || read_node "$2" > "$saved"
+    write_node "$1" "$2"
+}
+
+restore_node() {
+    saved="${STATE_DIR}/orig_$(echo "$1" | tr '/' '_')"
+    [ -s "$saved" ] && write_node "$(cat "$saved")" "$1"
+    return 0
+}
+
+sync_scheduler() {
+    for pol in "$CPUFREQ"/policy*; do
+        up="$pol/sugov_ext/up_rate_limit_us"
+        down="$pol/sugov_ext/down_rate_limit_us"
         case "$PERF_TUNE" in
-            balanced)
-                [ -w "$pol/sugov_ext/up_rate_limit_us" ] && echo 500 > "$pol/sugov_ext/up_rate_limit_us" 2>/dev/null
-                [ -w "$pol/sugov_ext/down_rate_limit_us" ] && echo 20000 > "$pol/sugov_ext/down_rate_limit_us" 2>/dev/null
-                ;;
-            snappy)
-                [ -w "$pol/sugov_ext/up_rate_limit_us" ] && echo 0 > "$pol/sugov_ext/up_rate_limit_us" 2>/dev/null
-                [ -w "$pol/sugov_ext/down_rate_limit_us" ] && echo 40000 > "$pol/sugov_ext/down_rate_limit_us" 2>/dev/null
-                ;;
-            stock)
-                [ -w "$pol/sugov_ext/up_rate_limit_us" ] && echo 1000 > "$pol/sugov_ext/up_rate_limit_us" 2>/dev/null
-                [ -w "$pol/sugov_ext/down_rate_limit_us" ] && echo 1000 > "$pol/sugov_ext/down_rate_limit_us" 2>/dev/null
-                ;;
+            balanced) tune_node 500 "$up"; tune_node 20000 "$down" ;;
+            snappy) tune_node 0 "$up"; tune_node 40000 "$down" ;;
+            stock) restore_node "$up"; restore_node "$down" ;;
         esac
     done
+}
 
-    log_info "Applied preset=${PRESET} tj=${TJ_MAX}C pcb=${TPCB_TARGET}C isolate=${CORE_ISOLATE} frs_stop=${STOP_FRS} atmc=${ATMC_MODE} chg=${CHARGER_GUARD} perf=${PERF_TUNE}"
-    if [ "$LOG_MODE" = "diagnostic" ]; then
-        log_diag "thermal_intf: ttj=[$(read_node /sys/kernel/thermal/ttj)] tpcb=[$(read_node /sys/kernel/thermal/target_tpcb)]"
-        log_diag "services: frs=$(getprop init.svc.frs) thermald=$(getprop init.svc.thermald) thermal_core=$(getprop init.svc.thermal_core)"
+write_targets() {
+    write_node "MAX_TTJ $1 $1 $1" "${SYS_THERMAL}/max_ttj"
+    write_node "TTJ $1 $1 $1" "${SYS_THERMAL}/ttj"
+    write_node "MIN_TTJ $2" "${SYS_THERMAL}/min_ttj"
+    write_node "$3" "${SYS_THERMAL}/target_tpcb"
+}
+
+sync_targets() {
+    if [ "$PRESET" != "stock" ]; then
+        : > "${STATE_DIR}/tuned"
+        write_targets $((TJ_MAX * 1000)) 60000 $((TPCB_TARGET * 1000))
+    elif [ -e "${STATE_DIR}/tuned" ]; then
+        # Undo what this boot changed; a boot that starts in Stock is left untouched
+        write_targets 85000 50000 53000
+        rm -f "${STATE_DIR}/tuned"
     fi
+}
+
+log_snapshot() {
+    log_diag "ttj=[$(read_node "${SYS_THERMAL}/ttj")] tpcb=[$(read_node "${SYS_THERMAL}/target_tpcb")] frs=$(svc_state frs) thermald=$(svc_state thermald) thermal_core=$(svc_state thermal_core)"
+}
+
+# Anything unexpected ends here: factory files, factory targets, factory services
+fall_back_to_stock() {
+    use_preset stock
+    save_config
+    rm -rf "$ACTIVE_DIR" "${ACTIVE_DIR}.new"
+    sync_overlays
+    restart_thermal_core
+    sync_services
+    sync_scheduler
+    sync_targets
+    die "$1; returned to factory limits"
+}
+
+# Caller holds the lock and has loaded the config
+apply_config() {
+    limits_changed=0
+    generate_active_overlays || fall_back_to_stock "Could not build thermal policies"
+    sync_overlays
+    log_diag "Overlays: new=${cnt_new} present=${cnt_ok} failed=${cnt_fail}"
+
+    if [ "$thermal_changed" -eq 1 ]; then
+        limits_changed=1
+        restart_thermal_core || fall_back_to_stock "thermal_core rejected the profile"
+    elif [ "$(svc_state thermal_core)" = "stopped" ]; then
+        start thermal_core 2>/dev/null
+        thermal_core_healthy || fall_back_to_stock "thermal_core is not running"
+    fi
+
+    sync_services
+    if [ "$PRESET" != "stock" ] && [ "$limits_changed" -eq 1 ]; then
+        clear_stale_caps
+    fi
+    sync_scheduler
+    sync_targets
+    log_info "Applied preset=${PRESET} tj=${TJ_MAX}C pcb=${TPCB_TARGET}C isolate=${CORE_ISOLATE} stop_frs=${STOP_FRS} atmc=${ATMC_MODE} charger=${CHARGER_GUARD} perf=${PERF_TUNE}"
+    log_snapshot
+}
+
+# ---------------------------------------------------------------- commands
+
+cmd_boot() {
+    waited=0
+    while [ "$(getprop sys.boot_completed)" != "1" ]; do
+        # Leave the boot-loop counter set so repeated failures disable the module
+        [ "$waited" -ge 600 ] && die "Android did not finish booting; nothing applied"
+        sleep 2
+        waited=$((waited + 2))
+    done
+    rm -f "$BOOT_PENDING"
+    sleep 4
+    cmd_apply
 }
 
 cmd_apply() {
-    force_reload="${1:-0}"
-    quick_mode="${2:-0}"
+    reason="$(check_device)" || die "$reason"
     acquire_lock
     load_config
-    save_config
-    generate_active_overlays
-    rebound_thermal=0
-    sync_bind_mounts
-    apply_runtime_settings "$force_reload" "$quick_mode"
-    release_lock
-}
-
-cmd_boot() {
-    boot_wait=0
-    while [ "$(getprop sys.boot_completed)" != "1" ] && [ "$boot_wait" -lt 120 ]; do
-        sleep 2
-        boot_wait=$((boot_wait + 2))
-    done
-    sleep 4
-
-    waited=0
-    while [ ! -e /sys/kernel/thermal/ttj ] && [ "$waited" -lt 30 ]; do
-        sleep 1
-        waited=$((waited + 1))
-    done
-
-    cmd_apply 0 0
-    if [ "$LOG_MODE" = "diagnostic" ]; then
-        log_diag "thermal_intf: ttj=[$(read_node /sys/kernel/thermal/ttj)] tpcb=[$(read_node /sys/kernel/thermal/target_tpcb)]"
-        log_diag "services: frs=$(getprop init.svc.frs) thermald=$(getprop init.svc.thermald) thermal_core=$(getprop init.svc.thermal_core)"
-    fi
+    apply_config
 }
 
 cmd_preset() {
-    target="$1"
-    opt_log="$2"
+    reason="$(check_device)" || die "$reason"
+    case "$1" in
+        cooler|balanced|max|stock) ;;
+        *) die "Unknown preset '$1'" ;;
+    esac
     acquire_lock
     load_config
-    set_preset_defaults "$target"
-    [ -n "$opt_log" ] && LOG_MODE="$opt_log"
+    use_preset "$1"
     save_config
-    release_lock
-    cmd_apply 0 1
+    apply_config
     echo "OK preset=${PRESET}"
 }
 
 cmd_set() {
+    [ $# -gt 0 ] || die "Nothing to set"
+    reason="$(check_device)" || die "$reason"
     acquire_lock
     load_config
     only_log=1
-    log_changed=0
     for kv in "$@"; do
-        k="${kv%%=*}"
-        v="${kv#*=}"
-        case "$k" in
-            TJ_MAX) TJ_MAX="$v"; PRESET="custom"; only_log=0 ;;
-            TPCB_TARGET) TPCB_TARGET="$v"; PRESET="custom"; only_log=0 ;;
-            CORE_ISOLATE) CORE_ISOLATE="$v"; PRESET="custom"; only_log=0 ;;
-            STOP_FRS) STOP_FRS="$v"; PRESET="custom"; only_log=0 ;;
-            ATMC_MODE) ATMC_MODE="$v"; PRESET="custom"; only_log=0 ;;
-            CHARGER_GUARD) CHARGER_GUARD="$v"; PRESET="custom"; only_log=0 ;;
-            PERF_TUNE) PERF_TUNE="$v"; PRESET="custom"; only_log=0 ;;
-            LOG_MODE)
-                [ "$v" != "$LOG_MODE" ] && log_changed=1
-                LOG_MODE="$v"
-                ;;
+        case "$kv" in
+            PRESET=*) die "Use the preset command to change presets" ;;
+            TJ_MAX=|TPCB_TARGET=|TJ_MAX=*[!0-9]*|TPCB_TARGET=*[!0-9]*) die "Not a whole number: '$kv'" ;;
+            *=*) set_key "${kv%%=*}" "${kv#*=}" || die "Unknown setting '${kv%%=*}'" ;;
+            *) die "Expected KEY=VALUE, got '$kv'" ;;
+        esac
+        case "$kv" in
+            LOG_MODE=*) ;;
+            *) only_log=0; PRESET="custom" ;;
         esac
     done
     save_config
-    release_lock
     if [ "$only_log" -eq 1 ]; then
-        if [ "$log_changed" -eq 1 ]; then
-            log_info "Log mode set to ${LOG_MODE}"
-            if [ "$LOG_MODE" = "diagnostic" ]; then
-                log_diag "preset=${PRESET} tj=${TJ_MAX}C pcb=${TPCB_TARGET}C ttj=[$(read_node /sys/kernel/thermal/ttj)]"
-                log_diag "services: frs=$(getprop init.svc.frs) thermald=$(getprop init.svc.thermald) thermal_core=$(getprop init.svc.thermal_core)"
-            fi
-        fi
+        log_info "Log mode set to ${LOG_MODE}"
+        log_snapshot
         echo "OK log_mode=${LOG_MODE}"
         return 0
     fi
-    cmd_apply 0 1
+    apply_config
     echo "OK preset=${PRESET} tj=${TJ_MAX}C pcb=${TPCB_TARGET}C"
 }
 
 cmd_get_logs() {
     if [ -s "$LOGFILE" ]; then
-        tail -n 150 "$LOGFILE" 2>/dev/null
+        tail -n 150 "$LOGFILE"
     else
         echo "No logs recorded yet."
     fi
 }
 
 cmd_clear_logs() {
-    mkdir -p /data/local/tmp 2>/dev/null
-    : > "$LOGFILE"
-    chmod 0644 "$LOGFILE" 2>/dev/null
-    : > /dev/.thermanull_log_init
+    rm -f "$LOGFILE"
     log_info "Logs cleared"
     echo "OK"
 }
 
 cmd_get_config() {
     load_config
-    mod_ver="v1.0.0"
-    if [ -r "${MODDIR}/module.prop" ]; then
-        while IFS='=' read -r mk mv; do
-            if [ "$mk" = "version" ]; then
-                mv="${mv%"${mv##*[![:space:]]}"}"
-                [ -n "$mv" ] && mod_ver="$mv"
-                break
-            fi
-        done < "${MODDIR}/module.prop"
-    fi
-    printf '{"version":"%s","config":{"preset":"%s","tj_max":%s,"tpcb_target":%s,"core_isolate":"%s","stop_frs":%s,"atmc_mode":"%s","charger_guard":"%s","perf_tune":"%s","log_mode":"%s"}}\n' \
-        "$mod_ver" "$PRESET" "$TJ_MAX" "$TPCB_TARGET" "$CORE_ISOLATE" "$STOP_FRS" "$ATMC_MODE" "$CHARGER_GUARD" "$PERF_TUNE" "$LOG_MODE"
+    printf '{"version":%s,"config":%s}\n' "$(json_str "$(module_prop version)")" "$(config_json)"
+}
+
+# Lets a developer inspect the exact policy text without applying it
+cmd_render() {
+    load_config
+    [ -z "$1" ] || use_preset "$1" || die "Unknown preset '$1'"
+    [ "$PRESET" = "stock" ] && die "Stock uses the phone's own policies"
+    render_plain_conf enabled a
 }
 
 cmd_status() {
     load_config
 
     mgr="Unknown"
-    if [ -n "$APATCH" ] || [ -d /data/adb/ap ]; then
+    if [ -d "${ROOT}/data/adb/ap" ]; then
         mgr="APatch"
-    elif [ -n "$KSU" ] || [ -d /data/adb/ksu ]; then
+    elif [ -d "${ROOT}/data/adb/ksu" ]; then
         mgr="KernelSU"
-    elif [ -d /data/adb/magisk ]; then
+    elif [ -d "${ROOT}/data/adb/magisk" ]; then
         mgr="Magisk"
     fi
 
-    total_cnt=17
-    active_cnt="$(/system/bin/awk '$4 ~ /thermanull/ && $5 ~ /^\/vendor\/etc\/(thermal|advance_thermal_mitigation)\// { seen[$5]=1 } END { c=0; for (k in seen) c++; print c }' /proc/1/mountinfo 2>/dev/null)"
-    active_cnt="${active_cnt:-0}"
-    if [ "$active_cnt" -lt "$total_cnt" ]; then
-        active_cnt=0
-        for f in $THERMAL_CONFS; do
-            src="${ACTIVE_DIR}/thermal/${f}"
-            [ -f "$src" ] || src="${MODDIR}/system/vendor/etc/thermal/${f}"
-            cmp -s "$src" "/vendor/etc/thermal/${f}" 2>/dev/null && active_cnt=$((active_cnt + 1))
-        done
-        for jf in atmc.json atmc_ind.json; do
-            src="${ACTIVE_DIR}/advance_thermal_mitigation/${jf}"
-            [ -f "$src" ] || src="${MODDIR}/system/vendor/etc/advance_thermal_mitigation/${jf}"
-            cmp -s "$src" "/vendor/etc/advance_thermal_mitigation/${jf}" 2>/dev/null && active_cnt=$((active_cnt + 1))
-        done
-    fi
+    total_cnt=0
+    active_cnt=0
+    for src in "$ACTIVE_DIR"/thermal/*.conf "$ACTIVE_DIR"/advance_thermal_mitigation/*.json; do
+        dst="${VENDOR_ETC}${src#"$ACTIVE_DIR"}"
+        [ -f "$src" ] && [ -e "$dst" ] || continue
+        total_cnt=$((total_cnt + 1))
+        same_as_mounted "$src" "$dst" && active_cnt=$((active_cnt + 1))
+    done
 
-    hal_vals="$(dumpsys thermalservice 2>/dev/null | /system/bin/awk '
-        /Thermal Status:/ { sub(/^.*Thermal Status:[[:space:]]*/, ""); st = $0 + 0; next }
+    # Empty string means "no reading"; never report a made-up 0.0
+    hal_vals="$(dumpsys thermalservice 2>/dev/null | awk '
         /Current temperatures from HAL:/ { in_hal = 1; next }
         /Current cooling devices/ { in_hal = 0 }
         in_hal && /mValue=/ {
             val = $0; sub(/^.*mValue=/, "", val); sub(/,.*$/, "", val)
-            if ($0 ~ /mName=CPU[,}]/) cpu = sprintf("%.1f", val + 0)
-            else if ($0 ~ /mName=GPU[,}]/) gpu = sprintf("%.1f", val + 0)
-            else if ($0 ~ /mName=SKIN[,}]/) skin = sprintf("%.1f", val + 0)
-            else if ($0 ~ /mName=BATTERY[,}]/) bat = sprintf("%.1f", val + 0)
-            else if ($0 ~ /mName=POWER_AMPLIFIER[,}]/) pa = sprintf("%.1f", val + 0)
-            else if ($0 ~ /mName=USB_PORT[,}]/) usb = sprintf("%.1f", val + 0)
+            name = $0; sub(/^.*mName=/, "", name); sub(/[,}].*$/, "", name)
+            t[name] = sprintf("%.1f", val + 0)
         }
-        END {
-            printf "%s|%s|%s|%s|%s|%s|%s\n", st+0, (cpu?cpu:"0.0"), (gpu?gpu:"0.0"), (skin?skin:"0.0"), (bat?bat:"0.0"), (pa?pa:"0.0"), (usb?usb:"0.0")
-        }
+        END { printf "%s|%s|%s|%s\n", t["CPU"], t["GPU"], t["SKIN"], t["BATTERY"] }
     ')"
-    IFS='|' read -r t_status t_cpu t_gpu t_skin t_bat t_pa t_usb <<EOF
+    IFS='|' read -r t_cpu t_gpu t_skin t_bat <<VALS
 $hal_vals
-EOF
+VALS
 
-    t_apntc=""
     soc_max_mode="unknown"
-    bat_mode="unknown"
-    usb_mode="unknown"
-    for tz in /sys/class/thermal/thermal_zone*; do
-        [ -r "$tz/type" ] || continue
-        read_node_into zt "$tz/type"
-        case "$zt" in
-            ap_ntc)
-                read_node_into raw "$tz/temp"
-                case "$raw" in
-                    ''|*[!0-9-]*) ;;
-                    *)
-                        [ "$raw" -lt 0 ] && raw=0
-                        t_apntc="$((raw / 1000)).$(((raw % 1000) / 100))"
-                        ;;
-                esac
-                ;;
-            soc_max) read_node_into soc_max_mode "$tz/mode" ;;
-            battery) read_node_into bat_mode "$tz/mode" ;;
-            usb_board) read_node_into usb_mode "$tz/mode" ;;
-        esac
+    for tz in "${ROOT}"/sys/class/thermal/thermal_zone*; do
+        if [ "$(read_node "$tz/type")" = "soc_max" ]; then
+            soc_max_mode="$(read_node "$tz/mode")"
+            break
+        fi
     done
+    tc="$(svc_state thermal_core)"
+    guards_ok=false
+    [ "$tc" = "running" ] && [ "$soc_max_mode" = "enabled" ] && guards_ok=true
 
-    read_node_into ttj_raw /sys/kernel/thermal/ttj
-    read_node_into tpcb_raw /sys/kernel/thermal/target_tpcb
-    read_node_into cpu_lim /sys/kernel/thermal/is_cpu_limit
-    read_node_into gpu_lim /sys/kernel/thermal/is_gpu_limit
-    read_node_into apu_lim /sys/kernel/thermal/is_apu_limit
-
-    read_node_into p0_cur /sys/devices/system/cpu/cpufreq/policy0/scaling_cur_freq
-    read_node_into p0_max /sys/devices/system/cpu/cpufreq/policy0/scaling_max_freq
-    read_node_into p4_cur /sys/devices/system/cpu/cpufreq/policy4/scaling_cur_freq
-    read_node_into p4_max /sys/devices/system/cpu/cpufreq/policy4/scaling_max_freq
-    read_node_into cpus_on /sys/devices/system/cpu/online
-
-    mod_ver="v1.0.0"
-    if [ -r "${MODDIR}/module.prop" ]; then
-        while IFS='=' read -r mk mv; do
-            if [ "$mk" = "version" ]; then
-                mv="${mv%"${mv##*[![:space:]]}"}"
-                [ -n "$mv" ] && mod_ver="$mv"
-                break
-            fi
-        done < "${MODDIR}/module.prop"
-    fi
-
-    cat <<EOF
+    cat <<JSON
 {
-  "version": "$(json_escape "$mod_ver")",
+  "version": $(json_str "$(module_prop version)"),
   "manager": "$mgr",
-  "device": "$(json_escape "$(getprop ro.product.device)")",
-  "model": "$(json_escape "$(getprop ro.product.model)")",
-  "android": "$(json_escape "$(getprop ro.build.version.release)")",
-  "sdk": "$(json_escape "$(getprop ro.build.version.sdk)")",
   "overlays_active": ${active_cnt},
   "overlays_total": ${total_cnt},
-  "config": {
-    "preset": "${PRESET}",
-    "tj_max": ${TJ_MAX},
-    "tpcb_target": ${TPCB_TARGET},
-    "core_isolate": "${CORE_ISOLATE}",
-    "stop_frs": ${STOP_FRS},
-    "atmc_mode": "${ATMC_MODE}",
-    "charger_guard": "${CHARGER_GUARD}",
-    "perf_tune": "${PERF_TUNE}",
-    "log_mode": "${LOG_MODE}"
-  },
+  "config": $(config_json),
   "services": {
-    "frs": "$(json_escape "$(getprop init.svc.frs)")",
-    "thermald": "$(json_escape "$(getprop init.svc.thermald)")",
-    "thermal_core": "$(json_escape "$(getprop init.svc.thermal_core)")",
-    "thermal_hal": "$(json_escape "$(getprop init.svc.vendor.thermal-mediatek)")"
+    "frs": $(json_str "$(svc_state frs)"),
+    "thermald": $(json_str "$(svc_state thermald)"),
+    "thermal_core": $(json_str "$tc")
   },
   "temps": {
-    "status": ${t_status:-0},
-    "cpu": "${t_cpu:-0.0}",
-    "gpu": "${t_gpu:-0.0}",
-    "skin": "${t_skin:-0.0}",
-    "pcb": "${t_apntc:-${t_skin:-0.0}}",
-    "battery": "${t_bat:-0.0}",
-    "usb": "${t_usb:-0.0}",
-    "pa": "${t_pa:-0.0}"
-  },
-  "limits": {
-    "ttj": "$(json_escape "$ttj_raw")",
-    "target_tpcb": "${tpcb_raw:-0}",
-    "cpu_limit": "${cpu_lim:-0}",
-    "gpu_limit": "${gpu_lim:-0}",
-    "apu_limit": "${apu_lim:-0}",
-    "p0_cur": "${p0_cur:-0}",
-    "p0_max": "${p0_max:-0}",
-    "p4_cur": "${p4_cur:-0}",
-    "p4_max": "${p4_max:-0}",
-    "online": "$(json_escape "${cpus_on:-0-7}")"
+    "cpu": "${t_cpu}",
+    "gpu": "${t_gpu}",
+    "skin": "${t_skin}",
+    "battery": "${t_bat}"
   },
   "safeguards": {
-    "hw_protection": true,
-    "soc_max_mode": "$(json_escape "$soc_max_mode")",
-    "battery_mode": "$(json_escape "$bat_mode")",
-    "usb_board_mode": "$(json_escape "$usb_mode")"
+    "ok": ${guards_ok},
+    "soc_max_mode": $(json_str "$soc_max_mode")
   }
 }
-EOF
+JSON
 }
 
 case "$1" in
     boot) cmd_boot ;;
-    apply) cmd_apply "${2:-0}" "${3:-0}" ;;
-    preset) cmd_preset "$2" "$3" ;;
+    apply) cmd_apply ;;
+    preset) cmd_preset "$2" ;;
     set) shift; cmd_set "$@" ;;
     get_config) cmd_get_config ;;
     get_logs) cmd_get_logs ;;
     clear_logs) cmd_clear_logs ;;
+    render) cmd_render "$2" ;;
     status) cmd_status ;;
     *)
-        echo "Usage: $0 {boot|apply|preset <cooler|balanced|max|stock>|set <K=V ...>|get_config|get_logs|clear_logs|status}" >&2
+        echo "Usage: $0 {boot|apply|preset <cooler|balanced|max|stock>|set KEY=VALUE...|status|get_config|get_logs|clear_logs|render [preset]}" >&2
         exit 1
         ;;
 esac
-exit 0

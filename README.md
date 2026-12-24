@@ -1,41 +1,52 @@
 # Thermanull
 
-Thermal control module for the **Nothing CMF Phone 2 Pro** (`Galaga` / Dimensity 7300 Pro `mt6878`, Android 15–16).
+[![CI](https://github.com/yadavnikhil03/Thermanull/actions/workflows/ci.yml/badge.svg)](https://github.com/yadavnikhil03/Thermanull/actions/workflows/ci.yml)
 
-## What it does
-Stock thermal configs start throttling around `37–48 °C` skin temp and cap game frame rates early via `frs` and `ATMC`. Thermanull relaxes those limits while keeping bounded SoC (`85–102 °C`) and motherboard (`53–65 °C`) ceilings in place.
+Root module that relaxes early thermal throttling on the **Nothing CMF Phone 2 Pro** (`Galaga`, Dimensity 7300 Pro
+`mt6878`, Android 15–16), within fixed limits.
 
-Hardware protections remain active regardless of profile:
-- `119 °C` LVTS / `soc_max` critical thermal shutdown
-- Battery JEITA temperature limits (`50–60 °C`) and `charger-cooler` current scaling
-- `usb_board` Type-C thermal cutoff & 5G PA limits
-- Camera overheat shutdown (`ATMC`)
+Factory policies start cutting CPU clocks at 37–45 °C shell temperature. Thermanull moves that to about 50 °C and
+raises the SoC and board targets, while keeping the factory 63 °C shell shutdown and charging thresholds.
 
-## WebUI Controls
-Open **WebUI** from the module card in **KernelSU**, **APatch**, or **KsuWebUI / WebUI-X** (Magisk):
-- **Mode:** `Cooler` (`88/57 °C`), `Balanced` (`95/60 °C`, default), `Max` (`100/64 °C`), `Stock` (`85/53 °C`)
-- **Temperature Limits:** `CPU & GPU Limit` (`85–102 °C`) and `Phone Heat Limit` (`53–65 °C`)
-- **Options:** Stop stock limiters (`frs`/`thermald`), unlock game clocks (`ATMC`), charging heat guard, live **Logs** viewer (`Verbose Logging`, `Copy`, `Clear`), and **More** (core offload, scheduler ramp, reset)
+> [!WARNING]
+> Your phone will run hotter than factory, and heat ages the battery faster. Avoid Max while charging. You use this
+> at your own risk; see [Limits and safety](docs/SAFETY.md) for exact values.
 
-## Compatibility
-- **KernelSU / KernelSU Next:** Works with or without a metamodule (`post-fs-data.sh` handles early PID-1 bind-mounts automatically when no overlay metamodule is installed).
-- **APatch:** Supported (`customize.sh` + early bind-mount + WebUI).
-- **Magisk v20.4+:** Supported (`Action` button status + WebUI via KsuWebUI/WebUI-X).
-- **OTA Updates:** Built-in `updateJson` support for in-app updates across Magisk, KernelSU, and APatch.
+## Profiles
 
-## Installation & Uninstall
-1. Download `thermanull-vX.Y.Z.zip` from [Releases](../../releases/latest).
-2. Flash in KernelSU, APatch, or Magisk Manager and reboot.
-3. To uninstall, remove the module in your root manager and reboot (`uninstall.sh` unmounts overlays and clears cached configs).
+| Profile | SoC / board target | Use |
+|---|---|---|
+| Cooler | 88 / 57 °C | Daily use |
+| **Balanced** (default) | 95 / 60 °C | Recommended |
+| Max | 100 / 64 °C | Short gaming sessions |
+| Stock | 85 / 53 °C | The phone's own policies, untouched |
 
-## Building / Releasing via GitHub Actions
-Push a tag matching `vX.Y.Z` (or run the workflow from the Actions tab):
+Custom targets are limited to 85–102 °C (SoC) and 53–65 °C (board).
+
+## Install
+
+1. Download the ZIP from [Releases](../../releases/latest).
+2. Flash it in KernelSU, KernelSU Next, APatch or Magisk 20.4+, then reboot.
+3. Open the WebUI from the module card. On Magisk, use KsuWebUI or WebUI X.
+
+No metamodule is needed. Installation stops on any other device or Android version.
+
+## If something goes wrong
+
+- **Too hot:** select **Stock**. It applies immediately.
+- **Boot loop:** the module disables itself after two unfinished boots. You can also use your root manager's safe mode.
+- **Remove it:** uninstall in the root manager and reboot.
+
+From a root shell:
+
 ```bash
-git tag v1.0.0
-git push origin v1.0.0
+su -c 'sh /data/adb/modules/thermanull/bin/thermanull_ctl.sh preset stock'
 ```
-The workflow validates scripts, updates `module.prop` and `update.json`, packages the flashable zip, and publishes the GitHub Release.
+
+## Development
+
+See [CONTRIBUTING.md](CONTRIBUTING.md) for the layout, tests and release steps.
 
 ## License
-Copyright (C) 2026 [yadavnikhil03](https://github.com/yadavnikhil03).  
-Licensed under the [GNU General Public License v3.0](LICENSE) (`GPL-3.0`).
+
+[GPL-3.0](LICENSE), Copyright (C) 2026 [yadavnikhil03](https://github.com/yadavnikhil03)

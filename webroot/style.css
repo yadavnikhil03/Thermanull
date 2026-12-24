@@ -123,6 +123,10 @@ body.modal-open {
   font-weight: 600;
 }
 
+.ver-pill:empty {
+  display: none;
+}
+
 .header-actions {
   display: flex;
   align-items: center;
@@ -493,8 +497,9 @@ main {
   justify-content: center;
 }
 
-.sheet-backdrop[hidden] {
-  display: none;
+/* The browser default for [hidden] does not cover inline SVG */
+[hidden] {
+  display: none !important;
 }
 
 .sheet {
@@ -631,4 +636,16 @@ main {
 
 @keyframes tn-spin {
   to { transform: rotate(360deg); }
+}
+
+:focus-visible {
+  outline: 2px solid var(--primary);
+  outline-offset: 2px;
+}
+
+@media (prefers-reduced-motion: reduce) {
+  * {
+    animation: none !important;
+    transition: none !important;
+  }
 }

@@ -6,8 +6,10 @@ CTL="${MODDIR}/bin/thermanull_ctl.sh"
 echo "Thermanull Status"
 echo "-----------------"
 
-if [ -x "$CTL" ] || [ -f "$CTL" ]; then
-    /system/bin/sh "$CTL" status | /system/bin/awk -F'"' '
+if [ -f "$CTL" ]; then
+    # One JSON key per line keeps the awk patterns simple
+    # shellcheck disable=SC2020
+    sh "$CTL" status | tr '{,' '\n\n' | awk -F'"' '
     /"preset":/         { p = $4 }
     /"tj_max":/         { gsub(/[^0-9]/, "", $3); tj = $3 }
     /"tpcb_target":/    { gsub(/[^0-9]/, "", $3); pcb = $3 }
@@ -20,8 +22,9 @@ if [ -x "$CTL" ] || [ -f "$CTL" ]; then
     /"frs":/            { frs = $4 }
     END {
         printf "Profile  : %s (%sC SoC / %sC PCB)\n", p, tj, pcb
-        printf "Overlays : %s/%s active\n", oa, ot
-        printf "Temps    : CPU %sC | GPU %sC | BAT %sC\n", cpu, gpu, bat
+        if (ot > 0) printf "Overlays : %s/%s active\n", oa, ot
+        else        print  "Overlays : none (factory policies)"
+        printf "Temps    : CPU %sC | GPU %sC | BAT %sC\n", (cpu == "" ? "--" : cpu), (gpu == "" ? "--" : gpu), (bat == "" ? "--" : bat)
         printf "Daemons  : thermal_core=%s | frs=%s\n", tc, frs
     }'
 fi

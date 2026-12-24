@@ -13,8 +13,6 @@
         document.documentElement.style.colorScheme = t;
         var raw = localStorage.getItem('tn_cfg_v1');
         if (raw) window.__TN_CFG__ = JSON.parse(raw);
-        var sraw = localStorage.getItem('tn_status_v1');
-        if (sraw) window.__TN_STATUS__ = JSON.parse(sraw);
       } catch (e) {}
     })();
   </script>
@@ -31,7 +29,7 @@
             <path d="M12 10.5V16M9.8 14L12 16.2L14.2 14" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" />
           </svg>
           <h1 class="app-title">Thermanull</h1>
-          <span class="ver-pill" id="hero-version">v1.0.0</span>
+          <span class="ver-pill" id="hero-version"></span>
         </div>
         <div class="header-actions">
           <button type="button" id="btn-logs-top" class="icon-btn" aria-label="View logs" title="Logs">
@@ -59,7 +57,7 @@
           <div class="hero-card hero-card--primary">
             <span class="hero-label">Mode</span>
             <div class="hero-value" id="hero-preset">Balanced</div>
-            <div class="hero-sub" id="hero-targets">95 °C CPU · 60 °C Phone</div>
+            <div class="hero-sub" id="hero-targets">95 °C CPU · 60 °C Board</div>
           </div>
 
           <div class="hero-card hero-card--secondary">
@@ -116,10 +114,10 @@
 
             <div class="row row--stacked">
               <div class="row-top">
-                <span class="row-title">Phone Heat Limit</span>
+                <span class="row-title">Board Heat Limit</span>
                 <span class="val-pill" id="val-tpcb">60 °C</span>
               </div>
-              <input id="range-tpcb" class="slider" type="range" min="53" max="65" step="1" value="60" aria-label="Phone heat limit" />
+              <input id="range-tpcb" class="slider" type="range" min="53" max="65" step="1" value="60" aria-label="Board heat limit" />
             </div>
           </div>
 
@@ -128,7 +126,7 @@
               <path d="M12 9v4M12 17h.01" />
               <path d="M10.29 3.86L1.82 18a2 2 0 0 0 1.71 3h16.94a2 2 0 0 0 1.71-3L13.71 3.86a2 2 0 0 0-3.42 0z" />
             </svg>
-            <span id="heat-notice-text">119 °C emergency cutoff and battery limits stay active.</span>
+            <span id="heat-notice-text">Factory 63 °C shell shutdown and SoC protection stay in place.</span>
           </div>
         </section>
 
@@ -148,7 +146,7 @@
             <div class="row row--tap" data-switch-row="opt-atmc">
               <div class="row-text">
                 <span class="row-title">Unlock Game Clocks</span>
-                <span class="row-sub">Removes app clock caps; keeps camera protection</span>
+                <span class="row-sub">Lifts app clock caps; camera and brightness rules stay factory</span>
               </div>
               <button type="button" class="switch" id="opt-atmc" role="switch" aria-checked="true" aria-label="Unlock Game Clocks">
                 <span class="switch__thumb"></span>

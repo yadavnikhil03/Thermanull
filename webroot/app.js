@@ -3,7 +3,6 @@
 (function () {
   var CTL = '/data/adb/modules/thermanull/bin/thermanull_ctl.sh';
   var CFG_CACHE_KEY = 'tn_cfg_v1';
-  var STATUS_CACHE_KEY = 'tn_status_v1';
 
   var PRESET_DEFAULTS = {
     cooler:   { tj_max: 88,  tpcb_target: 57, core_isolate: 'safe',    stop_frs: 1, atmc_mode: 'turbo', charger_guard: 'always', perf_tune: 'balanced' },
@@ -15,24 +14,20 @@
   var DEFAULT_CFG = Object.assign({ preset: 'balanced', log_mode: 'compact' }, PRESET_DEFAULTS.balanced);
 
   var state = {
-    version: 'v1.0.0',
+    version: '',
     cfg: Object.assign({}, DEFAULT_CFG),
-    status: null,
     cfgEpoch: 0,
     dirtyPreset: null,
     pendingSet: null,
     busy: false,
-    toastTimer: null,
-    pollTimer: null
+    statusBusy: false,
+    statusAgain: false,
+    toastTimer: null
   };
 
   if (window.__TN_CFG__ && window.__TN_CFG__.config) {
     state.version = window.__TN_CFG__.version || state.version;
     state.cfg = Object.assign({}, DEFAULT_CFG, window.__TN_CFG__.config);
-  }
-  if (window.__TN_STATUS__) {
-    state.status = window.__TN_STATUS__;
-    if (state.status.version) state.version = state.status.version;
   }
 
   function $(id) {
@@ -54,7 +49,7 @@
           done = true;
           try { delete window[cb]; } catch (e) { window[cb] = undefined; }
           reject(new Error('Command timed out'));
-        }, 12000);
+        }, 30000);
         window[cb] = function (errno, stdout, stderr) {
           if (done) return;
           done = true;
@@ -77,12 +72,6 @@
   function saveLocalCfg() {
     try {
       localStorage.setItem(CFG_CACHE_KEY, JSON.stringify({ version: state.version, config: state.cfg }));
-    } catch (e) {}
-  }
-
-  function saveLocalStatus() {
-    try {
-      if (state.status) localStorage.setItem(STATUS_CACHE_KEY, JSON.stringify(state.status));
     } catch (e) {}
   }
 
@@ -113,8 +102,8 @@
     var hot = Number(cfg.tj_max) >= 98 || Number(cfg.tpcb_target) >= 62;
     box.classList.toggle('notice--warn', hot);
     txt.textContent = hot
-      ? 'Warning: Runs hot and increases battery wear above 97 °C / 61 °C.'
-      : '119 °C emergency cutoff and battery limits stay active.';
+      ? 'Runs hot. Heat above 97 °C / 61 °C speeds up battery wear; avoid it while charging.'
+      : 'Factory 63 °C shell shutdown and SoC protection stay in place.';
   }
 
   function paintConfig() {
@@ -122,7 +111,7 @@
 
     $('hero-version').textContent = state.version;
     $('hero-preset').textContent = presetLabel(cfg.preset);
-    $('hero-targets').textContent = cfg.tj_max + ' °C CPU · ' + cfg.tpcb_target + ' °C Phone';
+    $('hero-targets').textContent = cfg.tj_max + ' °C CPU · ' + cfg.tpcb_target + ' °C Board';
 
     var cards = document.querySelectorAll('.mode-card');
     for (var i = 0; i < cards.length; i++) {
@@ -146,25 +135,32 @@
     renderHeatNotice(cfg);
   }
 
-  function paintStatus(st) {
-    if (!st) return;
-    var t = st.temps || {};
-    var g = st.safeguards || {};
-    var active = Number(st.overlays_active || 0);
-    var total = Number(st.overlays_total || 17);
+  function degrees(v) {
+    return v ? v + '°' : '—';
+  }
 
-    $('hero-cpu').textContent = (t.cpu || '0.0') + '°';
-    $('hero-gpu').textContent = (t.gpu || '0.0') + '°';
-    $('hero-bat').textContent = (t.battery || '0.0') + '°';
+  // Pass null when the phone could not be read, so old readings never look current
+  function paintStatus(st) {
+    var t = (st && st.temps) || {};
+    $('hero-cpu').textContent = degrees(t.cpu);
+    $('hero-gpu').textContent = degrees(t.gpu);
+    $('hero-bat').textContent = degrees(t.battery);
+    if (!st) {
+      $('hero-overlay-state').textContent = 'No connection to module';
+      return;
+    }
+    var active = Number(st.overlays_active);
+    var total = Number(st.overlays_total);
+    var overlay = total === 0 ? 'Factory policies'
+      : active === total ? 'Active'
+      : active + '/' + total + ' active';
     $('hero-overlay-state').textContent =
-      (active === total ? 'Active' : active + '/' + total + ' active') +
-      ' · ' +
-      (g.hw_protection ? 'Guards on' : 'Check guards');
+      overlay + ' · ' + (st.safeguards && st.safeguards.ok ? 'Guards on' : 'Check guards');
   }
 
   function syncThemeIcons(theme) {
-    $('theme-icon-dark').hidden = theme !== 'dark';
-    $('theme-icon-light').hidden = theme === 'dark';
+    $('theme-icon-dark').toggleAttribute('hidden', theme !== 'dark');
+    $('theme-icon-light').toggleAttribute('hidden', theme === 'dark');
   }
 
   function toggleTheme() {
@@ -249,56 +245,43 @@
     document.body.removeChild(ta);
   }
 
-  function flushChanges() {
-    if (state.busy) return;
+  function hasPending() {
+    return state.busy || state.dirtyPreset || state.pendingSet;
+  }
 
+  // Runs one change at a time. A queued preset always goes before settings changed after it.
+  function flushChanges() {
+    if (state.busy || !(state.dirtyPreset || state.pendingSet)) return;
+
+    var args;
+    var done;
     if (state.dirtyPreset) {
       var preset = state.dirtyPreset;
       state.dirtyPreset = null;
-      state.busy = true;
-      execCtl('preset ' + preset)
-        .then(function () {
-          showToast('Mode: ' + presetLabel(preset));
-          fetchStatus(false);
-          if (!$('logs-sheet').hidden) loadLogs();
-        })
-        .catch(function (err) {
-          showToast(err.message, 3200);
-        })
-        .finally(function () {
-          state.busy = false;
-          flushChanges();
-        });
-      return;
+      args = 'preset ' + preset;
+      done = function () { return 'Mode: ' + presetLabel(preset); };
+    } else {
+      var patch = state.pendingSet;
+      var keys = Object.keys(patch);
+      state.pendingSet = null;
+      args = 'set ' + keys.map(function (k) { return k + '=' + patch[k]; }).join(' ');
+      done = function () {
+        return keys.length === 1 && keys[0] === 'LOG_MODE'
+          ? 'Logs: ' + (patch.LOG_MODE === 'diagnostic' ? 'Verbose' : 'Compact')
+          : 'Saved: ' + state.cfg.tj_max + ' °C / ' + state.cfg.tpcb_target + ' °C';
+      };
     }
 
-    if (state.pendingSet) {
-      var patch = state.pendingSet;
-      state.pendingSet = null;
-      var keys = Object.keys(patch);
-      if (!keys.length) return;
-      var onlyLog = keys.length === 1 && keys[0] === 'LOG_MODE';
-      var args = keys.map(function (k) { return k + '=' + patch[k]; });
-      state.busy = true;
-      execCtl('set ' + args.join(' '))
-        .then(function () {
-          if (onlyLog) {
-            showToast('Logs: ' + (state.cfg.log_mode === 'diagnostic' ? 'Verbose' : 'Compact'));
-            if (!$('logs-sheet').hidden) loadLogs();
-          } else {
-            showToast('Saved: ' + state.cfg.tj_max + ' °C / ' + state.cfg.tpcb_target + ' °C');
-            fetchStatus(false);
-            if (!$('logs-sheet').hidden) loadLogs();
-          }
-        })
-        .catch(function (err) {
-          showToast(err.message, 3200);
-        })
-        .finally(function () {
-          state.busy = false;
-          flushChanges();
-        });
-    }
+    state.busy = true;
+    execCtl(args)
+      .then(function () { showToast(done()); })
+      .catch(function (err) { showToast(err.message, 4500); })
+      .finally(function () {
+        state.busy = false;
+        if (!$('logs-sheet').hidden) loadLogs();
+        if (hasPending()) flushChanges();
+        else fetchStatus(false); // also corrects the controls if the change failed
+      });
   }
 
   function queuePreset(preset) {
@@ -306,9 +289,10 @@
     if (!def) return;
     state.cfgEpoch++;
     state.cfg = Object.assign({}, state.cfg, def, { preset: preset });
-    saveLocalCfg();
     paintConfig();
-    state.pendingSet = null;
+    // A preset replaces queued thermal settings but not a queued logging change
+    var log = state.pendingSet && state.pendingSet.LOG_MODE;
+    state.pendingSet = log ? { LOG_MODE: log } : null;
     state.dirtyPreset = preset;
     flushChanges();
   }
@@ -317,66 +301,53 @@
     state.cfgEpoch++;
     state.cfg[cfgKey] = val;
     if (cfgKey !== 'log_mode') state.cfg.preset = 'custom';
-    saveLocalCfg();
     paintConfig();
-
-    state.dirtyPreset = null;
     if (!state.pendingSet) state.pendingSet = {};
     state.pendingSet[key] = val;
     flushChanges();
   }
 
-  function fetchConfigFast() {
-    var appliedFast = false;
+  function acceptConfig(data, reqEpoch) {
+    if (data.version) state.version = data.version;
+    if (!data.config || state.cfgEpoch !== reqEpoch || hasPending()) return;
+    state.cfg = Object.assign({}, DEFAULT_CFG, data.config);
+    saveLocalCfg();
+    paintConfig();
+  }
+
+  function fetchConfig() {
     var reqEpoch = state.cfgEpoch;
-
-    fetch('./config.json?_=' + Date.now(), { cache: 'no-store' })
-      .then(function (r) { return r.ok ? r.json() : null; })
-      .then(function (data) {
-        if (!data || !data.config || state.cfgEpoch !== reqEpoch || state.busy || state.dirtyPreset || state.pendingSet) return;
-        appliedFast = true;
-        state.version = data.version || state.version;
-        state.cfg = Object.assign({}, DEFAULT_CFG, data.config);
-        saveLocalCfg();
-        paintConfig();
-      })
-      .catch(function () {});
-
-    execCtl('get_config')
-      .then(function (out) {
-        var data = JSON.parse(out);
-        if (!data || !data.config || state.cfgEpoch !== reqEpoch || state.busy || state.dirtyPreset || state.pendingSet) return;
-        state.version = data.version || state.version;
-        var nextCfg = Object.assign({}, DEFAULT_CFG, data.config);
-        if (!appliedFast || JSON.stringify(nextCfg) !== JSON.stringify(state.cfg)) {
-          state.cfg = nextCfg;
-          saveLocalCfg();
-          paintConfig();
-        }
-      })
-      .catch(function () {});
+    return execCtl('get_config')
+      .then(function (out) { acceptConfig(JSON.parse(out), reqEpoch); })
+      .catch(function () {}); // fetchStatus reports connection problems
   }
 
   function fetchStatus(spin) {
     var btn = $('refresh-btn');
     var reqEpoch = state.cfgEpoch;
-    if (spin && btn) btn.classList.add('is-spinning');
+    if (state.statusBusy) {
+      state.statusAgain = true;
+      return;
+    }
+    state.statusBusy = true;
+    if (spin) btn.classList.add('is-spinning');
     execCtl('status')
       .then(function (out) {
         var data = JSON.parse(out);
-        state.status = data;
-        if (data.version) state.version = data.version;
-        if (state.cfgEpoch === reqEpoch && !state.busy && !state.dirtyPreset && !state.pendingSet && data.config) {
-          state.cfg = Object.assign({}, DEFAULT_CFG, data.config);
-          saveLocalCfg();
-          paintConfig();
-        }
-        saveLocalStatus();
+        acceptConfig(data, reqEpoch);
         paintStatus(data);
       })
-      .catch(function () {})
+      .catch(function (err) {
+        paintStatus(null);
+        if (spin) showToast(err.message, 3200);
+      })
       .finally(function () {
-        if (btn) btn.classList.remove('is-spinning');
+        state.statusBusy = false;
+        btn.classList.remove('is-spinning');
+        if (state.statusAgain) {
+          state.statusAgain = false;
+          fetchStatus(false);
+        }
       });
   }
 
@@ -418,11 +389,12 @@
     }
 
     $('range-tj').addEventListener('input', function () {
+      state.cfgEpoch++; // keeps a poll from moving the slider mid-drag
       state.cfg.tj_max = Number(this.value);
       state.cfg.preset = 'custom';
       $('val-tj').textContent = state.cfg.tj_max + ' °C';
       $('hero-preset').textContent = 'Custom';
-      $('hero-targets').textContent = state.cfg.tj_max + ' °C CPU · ' + state.cfg.tpcb_target + ' °C Phone';
+      $('hero-targets').textContent = state.cfg.tj_max + ' °C CPU · ' + state.cfg.tpcb_target + ' °C Board';
       renderHeatNotice(state.cfg);
     });
     $('range-tj').addEventListener('change', function () {
@@ -430,11 +402,12 @@
     });
 
     $('range-tpcb').addEventListener('input', function () {
+      state.cfgEpoch++;
       state.cfg.tpcb_target = Number(this.value);
       state.cfg.preset = 'custom';
       $('val-tpcb').textContent = state.cfg.tpcb_target + ' °C';
       $('hero-preset').textContent = 'Custom';
-      $('hero-targets').textContent = state.cfg.tj_max + ' °C CPU · ' + state.cfg.tpcb_target + ' °C Phone';
+      $('hero-targets').textContent = state.cfg.tj_max + ' °C CPU · ' + state.cfg.tpcb_target + ' °C Board';
       renderHeatNotice(state.cfg);
     });
     $('range-tpcb').addEventListener('change', function () {
@@ -484,14 +457,13 @@
   document.addEventListener('DOMContentLoaded', function () {
     syncThemeIcons(document.documentElement.getAttribute('data-theme') || 'dark');
     paintConfig();
-    if (state.status) paintStatus(state.status);
     wireEvents();
 
-    fetchConfigFast();
-    setTimeout(function () { fetchStatus(false); }, 30);
+    fetchConfig();
+    fetchStatus(false);
 
-    state.pollTimer = setInterval(function () {
-      if (!document.hidden && !state.busy) fetchStatus(false);
+    setInterval(function () {
+      if (!document.hidden && !hasPending() && !state.statusBusy) fetchStatus(false);
     }, 6000);
   });
 })();

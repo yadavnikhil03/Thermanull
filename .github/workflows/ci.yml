@@ -1,0 +1,39 @@
+name: CI
+
+on:
+  push:
+    branches: [main]
+  pull_request:
+  workflow_call:
+
+permissions:
+  contents: read
+
+jobs:
+  test:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Lint shell and WebUI
+        run: |
+          shellcheck -s sh -x customize.sh post-fs-data.sh service.sh action.sh uninstall.sh bin/*.sh
+          node --check webroot/app.js
+
+      - name: Test with dash
+        run: python3 -m unittest discover -s tests
+
+      - name: Test with mksh (Android's shell)
+        run: |
+          sudo apt-get update -qq && sudo apt-get install -y -qq mksh
+          mkdir -p "$RUNNER_TEMP/mksh" && ln -s "$(command -v mksh)" "$RUNNER_TEMP/mksh/sh"
+          PATH="$RUNNER_TEMP/mksh:$PATH" python3 -m unittest discover -s tests
+
+      - name: Build module ZIP
+        run: python3 tools/build.py
+
+      - uses: actions/upload-artifact@v4
+        with:
+          name: thermanull
+          path: dist/*
+          if-no-files-found: error
