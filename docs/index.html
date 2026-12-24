@@ -1,0 +1,96 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>CMF Phone 2 Pro thermal throttling: temperature table and root fix | Thermanull</title>
+<meta name="description" content="At what temperature the CMF Phone 2 Pro slows down, decoded from its own firmware, and Thermanull, a free root module that raises those limits within fixed bounds.">
+<link rel="canonical" href="https://yadavnikhil03.github.io/Thermanull/">
+<meta property="og:type" content="website">
+<meta property="og:title" content="CMF Phone 2 Pro thermal throttling, explained">
+<meta property="og:description" content="The phone's real throttling table, and a free root module that adjusts it within fixed limits.">
+<meta property="og:url" content="https://yadavnikhil03.github.io/Thermanull/">
+<meta property="og:image" content="https://yadavnikhil03.github.io/Thermanull/screenshots/main-dark.png">
+<meta name="color-scheme" content="dark light">
+<script type="application/ld+json">
+{"@context":"https://schema.org","@type":"SoftwareSourceCode","name":"Thermanull",
+"description":"Thermal control root module for the Nothing CMF Phone 2 Pro",
+"codeRepository":"https://github.com/yadavnikhil03/Thermanull","license":"https://www.gnu.org/licenses/gpl-3.0.html",
+"runtimePlatform":"Android 15, Android 16","author":{"@type":"Person","name":"yadavnikhil03","url":"https://github.com/yadavnikhil03"}}
+</script>
+<style>
+:root{--bg:#141318;--card:#1e1c20;--fg:#e6e0e9;--dim:#cac4d0;--accent:#d0bcff;--on:#381e72;--line:#49454f}
+@media(prefers-color-scheme:light){:root{--bg:#fffbff;--card:#f1ebf4;--fg:#1c1b1f;--dim:#49454f;--accent:#6750a4;--on:#fff;--line:#cac4d0}}
+*{box-sizing:border-box}
+body{margin:0;background:var(--bg);color:var(--fg);font:1rem/1.65 system-ui,Roboto,sans-serif}
+main,footer{max-width:760px;margin:auto;padding:40px 20px}
+footer{padding-top:0;color:var(--dim);font-size:.9rem}
+h1{font-size:clamp(1.7rem,6vw,2.5rem);line-height:1.2;margin:0 0 16px;text-wrap:balance}
+h2{margin:48px 0 12px;font-size:1.4rem;line-height:1.3}
+h3{margin:24px 0 4px;font-size:1.05rem}
+p{margin:0 0 14px}
+a{color:var(--accent)}
+.btn{display:inline-block;margin:8px 8px 0 0;padding:12px 22px;border-radius:99px;background:var(--accent);color:var(--on);font-weight:600;text-decoration:none}
+.btn.alt{background:var(--card);color:var(--fg)}
+.scroll{overflow-x:auto}
+table{width:100%;border-collapse:collapse;font-variant-numeric:tabular-nums}
+th,td{padding:9px 12px;text-align:left;border-bottom:1px solid var(--line);white-space:nowrap}
+.warn{background:var(--card);border-radius:16px;padding:16px 20px;margin:24px 0}
+.shots{display:grid;grid-template-columns:repeat(auto-fit,minmax(200px,1fr));gap:12px}
+.shots img{width:100%;height:auto;border-radius:16px;border:1px solid var(--line)}
+code{background:var(--card);padding:2px 6px;border-radius:6px}
+</style>
+</head>
+<body>
+<main>
+<h1>Why the CMF Phone 2 Pro slows down when it gets warm</h1>
+<p>The Nothing CMF Phone 2 Pro starts lowering its CPU speed when its shell reaches about 39–41 °C, which is easy to hit in a long game. Below is the table it follows, decoded from the phone's own firmware files.</p>
+<p><strong>Thermanull</strong> is a free, open-source root module that moves those steps higher, within fixed limits.</p>
+<a class="btn" href="https://github.com/yadavnikhil03/Thermanull/releases/latest">Download</a>
+<a class="btn alt" href="https://github.com/yadavnikhil03/Thermanull">Source on GitHub</a>
+
+<h2>CMF Phone 2 Pro throttling temperatures</h2>
+<p>Maximum CPU clocks in the factory default policy (<code>thermal.conf</code>), by shell temperature:</p>
+<div class="scroll"><table>
+<tr><th>Shell</th><th>Big cores</th><th>Small cores</th></tr>
+<tr><td>37 °C</td><td>2.5 GHz</td><td>2.0 GHz</td></tr>
+<tr><td>39 °C</td><td>2.5 GHz</td><td>1.9 GHz</td></tr>
+<tr><td>41 °C</td><td>2.3 GHz</td><td>1.8 GHz</td></tr>
+<tr><td>43 °C</td><td>2.3 GHz</td><td>1.6 GHz</td></tr>
+<tr><td>45 °C</td><td>2.0 GHz</td><td>1.6 GHz</td></tr>
+<tr><td>48 °C</td><td>1.7 GHz</td><td>1.4 GHz</td></tr>
+</table></div>
+<p style="margin-top:14px">The phone has 15 such policies and switches between them, so exact steps vary by situation. Thermanull v1.1.0 in Balanced mode uses these instead:</p>
+<div class="scroll"><table>
+<tr><th>Shell</th><th>Big cores</th><th>Small cores</th></tr>
+<tr><td>50 °C</td><td>2.5 GHz</td><td>2.0 GHz</td></tr>
+<tr><td>52 °C</td><td>2.3 GHz</td><td>1.9 GHz</td></tr>
+<tr><td>54 °C</td><td>2.1 GHz</td><td>1.7 GHz</td></tr>
+<tr><td>56 °C</td><td>1.8 GHz</td><td>1.4 GHz</td></tr>
+<tr><td>60 °C</td><td>1.0 GHz</td><td>1.2 GHz</td></tr>
+</table></div>
+<div class="warn"><strong>This makes the phone hotter, not cooler.</strong> Heat ages the battery faster. The factory 63 °C shell shutdown and charging thresholds stay in place, but you use the module at your own risk. <a href="https://github.com/yadavnikhil03/Thermanull/blob/main/docs/SAFETY.md">See every limit</a>.</div>
+
+<h2>What it looks like</h2>
+<div class="shots">
+<img src="screenshots/main-dark.png" width="750" height="1440" alt="Thermanull on the CMF Phone 2 Pro: thermal modes and temperature limits">
+<img src="screenshots/more.png" width="750" height="1440" loading="lazy" alt="Thermanull big-core offload and scheduler settings">
+<img src="screenshots/logs.png" width="750" height="1440" loading="lazy" alt="Thermanull log viewer">
+</div>
+<p style="color:var(--dim);font-size:.9rem;margin-top:8px">Rendered in a desktop browser with sample readings.</p>
+
+<h2>Questions</h2>
+<h3>My CMF Phone 2 Pro overheats. Will this help?</h3>
+<p>Not by itself. It allows more heat in exchange for speed. To cool the phone down, remove the case, lower the game's graphics and frame rate, and avoid playing while charging.</p>
+<h3>Do I need root?</h3>
+<p>Yes: KernelSU, KernelSU Next, APatch or Magisk 20.4+. If your phone is not rooted yet, start with the <a href="https://github.com/yadavnikhil03/CMF-Phone-2-Pro-Guide">CMF Phone 2 Pro bootloader unlock and root guide</a>.</p>
+<h3>Which Android versions work?</h3>
+<p>Android 15 and 16 (SDK 35 and 36) with the stock thermal files. Installation stops on anything else.</p>
+<h3>Does it work on the CMF Phone 1 or Nothing Phone?</h3>
+<p>No. The policies are specific to the CMF Phone 2 Pro (codename Galaga, Dimensity 7300 Pro).</p>
+<h3>How do I go back to normal?</h3>
+<p>Choose <strong>Stock</strong> in the module's WebUI, or uninstall it in your root manager and reboot.</p>
+</main>
+<footer>Thermanull is GPL-3.0 software by <a href="https://github.com/yadavnikhil03">yadavnikhil03</a>. It is not affiliated with Nothing or CMF.</footer>
+</body>
+</html>

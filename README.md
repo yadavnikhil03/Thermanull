@@ -1,4 +1,4 @@
-# Thermanull
+# Thermanull: thermal control for the CMF Phone 2 Pro
 
 [![CI](https://github.com/yadavnikhil03/Thermanull/actions/workflows/ci.yml/badge.svg)](https://github.com/yadavnikhil03/Thermanull/actions/workflows/ci.yml)
 [![Release](https://img.shields.io/github/v/release/yadavnikhil03/Thermanull)](https://github.com/yadavnikhil03/Thermanull/releases/latest)
@@ -60,6 +60,19 @@ From a root shell:
 ```bash
 su -c 'sh /data/adb/modules/thermanull/bin/thermanull_ctl.sh preset stock'
 ```
+
+## FAQ
+
+**My CMF Phone 2 Pro overheats. Will this cool it down?** No. It trades heat for speed. For less heat, remove the
+case, lower game graphics and avoid playing while charging.
+
+**When does the phone throttle from the factory?** Its default policy starts lowering CPU clocks at about 39–41 °C
+shell temperature. See [Limits and safety](docs/SAFETY.md) for how that compares.
+
+**How do I root the phone first?** Follow the
+[CMF Phone 2 Pro guide](https://github.com/yadavnikhil03/CMF-Phone-2-Pro-Guide).
+
+**Does it work on the CMF Phone 1 or other phones?** No, installation stops on any other device.
 
 ## Development
 
